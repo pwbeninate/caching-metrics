@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Content Cache Metrics</title>
+  <link rel="stylesheet" href="css/dashboard.css">
+</head>
+<body>
+  <a class="skip" href="#app">Skip to content</a>
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <a href="#/" class="brand">Content Cache Metrics</a>
+      <div class="topbar-right">
+        <span id="updated" class="sub" aria-live="polite"></span>
+        <button type="button" id="refresh" class="btn tertiary">Refresh</button>
+      </div>
+    </div>
+  </header>
+  <main id="app" class="container" tabindex="-1"></main>
+  <noscript><p class="container">This dashboard needs JavaScript.</p></noscript>
+  <script type="module" src="js/main.js"></script>
+</body>
+</html>

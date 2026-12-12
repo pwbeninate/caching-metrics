@@ -1,0 +1,64 @@
+{
+  "version": 1,
+  "reportDate": "2026-11-13T15:25:30-05:00",
+  "hostname": "cache01.example.com",
+  "hardware": "Mac16,10",
+  "serverGUID": "13D4D110-B2B7-4F26-8E25-CD22E58C00EE",
+  "buildVersion": "2.0",
+  "active": true,
+  "activated": true,
+  "registrationState": 1,
+  "startupStatus": true,
+  "tetheratorStatus": 0,
+  "cacheUsed": 5368709120,
+  "cacheFree": 10737418240,
+  "cacheLimit": 0,
+  "cacheDetails": "unavailable",
+  "privateAddresses": "192.168.1.88",
+  "publicAddress": "203.0.113.5",
+  "port": 56636,
+  "parentSelectionPolicy": "round-robin",
+  "parents": [
+    {
+      "address": "10.0.0.1",
+      "port": 49181,
+      "guid": "AAAA",
+      "healthy": true,
+      "version": "2.0",
+      "details": ""
+    }
+  ],
+  "peers": [
+    {
+      "port": 49461,
+      "details": {
+        "capabilities": {
+          "ur": true,
+          "sc": true,
+          "pc": true,
+          "im": true,
+          "ns": true,
+          "query-parameters": true
+        },
+        "cache-size": 350000000000,
+        "ac-power": true,
+        "is-portable": false,
+        "local-network": [
+          {
+            "speed": 2500,
+            "wired": true
+          }
+        ]
+      },
+      "healthy": true,
+      "address": "192.168.1.240",
+      "version": "251",
+      "friendly": true,
+      "guid": "0AD45299-963E-4C15-A054-84AF328863EB"
+    }
+  ],
+  "period": 300,
+  "bytesFromCacheToClient": 5242880,
+  "bytesFromOriginToClient": 1048576,
+  "requestsFromClient": 42
+}

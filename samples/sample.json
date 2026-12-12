@@ -1,0 +1,32 @@
+{
+  "CommandUUID": "5E1D3C8A-0000-4000-8000-000000000001",
+  "UDID": "00008103-001234567890001E",
+  "Status": "Acknowledged",
+  "NotOnConsole": false,
+  "StatusResponse": {
+    "Activated": true,
+    "Active": true,
+    "ActualCacheUsed": 1048576,
+    "CacheDetails": {"iCloud": 2048, "Mac Software": 1046528},
+    "CacheFree": 99999999,
+    "CacheLimit": 0,
+    "CacheStatus": "OK",
+    "CacheUsed": 1048576,
+    "MaxCachePressureLast1Hour": 0.0,
+    "Parents": [],
+    "Peers": [
+      {"address": "10.0.0.5", "details": {}, "friendly": true, "guid": "ABC", "healthy": true, "port": 49181, "version": "338"}
+    ],
+    "Port": 49181,
+    "PrivateAddresses": ["10.0.0.4"],
+    "PublicAddress": "203.0.113.7",
+    "RegistrationStatus": 1,
+    "RestrictedMedia": false,
+    "ServerGUID": "DEF",
+    "StartupStatus": "OK",
+    "TetheratorStatus": 0,
+    "TotalBytesAreSince": "2026-11-01T00:00:00Z",
+    "TotalBytesReturnedToClients": 5242880,
+    "TotalBytesStoredFromOrigin": 1048576
+  }
+}

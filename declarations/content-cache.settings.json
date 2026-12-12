@@ -1,0 +1,9 @@
+{
+    "Type": "com.apple.configuration.content-cache.settings",
+    "Identifier": "8F3A1C52-6B1D-4E57-9A0C-3D5E7F9B1A24",
+    "ServerToken": "4C7E2B90-1D3F-4A68-8B5C-0E9F2A6D8C13",
+    "Payload": {
+        "ManagementStatusTarget": "https://REPLACE_WITH_HOST:8000/metrics",
+        "ManagementReportingInterval": 300
+    }
+}
