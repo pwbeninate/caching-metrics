@@ -1,0 +1,19 @@
+services:
+  caching-metrics:
+    build: .
+    image: caching-metrics:latest
+    restart: unless-stopped
+    ports:
+      - "8000:8000"   # host:container. If you set CACHING_PORT, change the container side to match.
+    volumes:
+      - metrics-data:/data
+      # HTTPS: run scripts/make-certs.sh first, then uncomment these and the environment block.
+      # Only the server cert and key are mounted; ca.key stays on the host.
+      # - ./certs/server.pem:/certs/server.pem:ro
+      # - ./certs/server.key:/certs/server.key:ro
+    # environment:
+    #   CACHING_TLS_CERT: /certs/server.pem
+    #   CACHING_TLS_KEY: /certs/server.key
+
+volumes:
+  metrics-data:
