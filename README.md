@@ -47,18 +47,35 @@ send the browser to sign in and come back to the same view afterwards; API calls
 Sign-in is OpenID Connect with PKCE. The session is a signed, `HttpOnly`, `Secure`, `SameSite=Lax` cookie,
 so nothing is stored on the server, and it lasts `SESSION_MAX_HOURS`.
 
-Set it up in the [Entra admin center](https://entra.microsoft.com):
+Use two app registrations in your tenant: one for production, one for development (your computer and
+Vercel previews). Production then lists only its own redirect URI, and each has its own secret. Entra
+matches redirect URIs exactly and takes no wildcards, so each host you sign in on needs its URI listed:
 
-1. **App registrations → New registration.** Any name; *Accounts in this organizational directory only*;
-   redirect URI type **Web**: `https://<your host>/auth/callback`. Add `http://localhost:8000/auth/callback`
-   too if you'll sign in to a local copy.
+| Where | Registration | Redirect URI (type **Web**) | Settings go in |
+|---|---|---|---|
+| Production | prod | `https://metrics.example.com/auth/callback` (your `PUBLIC_BASE_URL`) | Vercel, *Production* environment |
+| Vercel previews | dev | `https://<project>-git-<branch>-<team>.vercel.app/auth/callback`, per branch, when you want to sign in there | Vercel, *Preview* environment |
+| Your computer | dev | `http://localhost:8000/auth/callback` | `.env` |
+
+Don't register a `*.vercel.app` URL for production: it changes if you ever move hosts, and the caches'
+declarations already depend on your own domain. To find a preview's exact URI, sign in there once:
+Entra's error (AADSTS50011) shows the URI it was sent; add that to the dev registration.
+
+For each registration, in the [Entra admin center](https://entra.microsoft.com):
+
+1. **App registrations → New registration.** A name such as *Caching Metrics* or *Caching Metrics (dev)*;
+   *Accounts in this organizational directory only*; the redirect URI(s) above. Leave *ID tokens* (implicit
+   and hybrid flows) unchecked and *Allow public client flows* off: the app uses the authorization code flow.
 2. **Certificates & secrets → New client secret.** Copy its value for `OIDC_CLIENT_SECRET`. Secrets expire
-   (24 months at most), so put the date in your calendar.
+   (24 months at most), so put the date in your calendar. In Vercel, mark it *Sensitive*.
 3. **App roles → Create app role:** display name *Dashboard user*, allowed member types *Users/Groups*,
-   value `dashboard.user`.
+   value `dashboard.user`. Use the same value in both registrations.
 4. **Enterprise applications →** your app **→ Properties:** set *Assignment required* to **Yes**. Then
    **Users and groups → Add user/group:** add yourself (and anyone else) with the *Dashboard user* role.
-   With assignment required, Entra itself refuses everyone else; the app checks the role as well.
+   With assignment required, Entra itself refuses everyone else (AADSTS50105); the app checks the role as
+   well. Assigning a group instead of individual users needs Entra ID P1.
+
+Give each environment its own `SESSION_SECRET`.
 
 | Variable | |
 |---|---|
@@ -66,9 +83,9 @@ Set it up in the [Entra admin center](https://entra.microsoft.com):
 | `OIDC_CLIENT_ID` | *Application (client) ID* |
 | `OIDC_CLIENT_SECRET` | the secret from step 2 |
 | `AUTH_REQUIRED_ROLE` | `dashboard.user`, the role from step 3 |
-| `AUTH_ALLOWED_EMAILS` | optional: comma-separated addresses, matched against `email`, else `preferred_username`. With a role set too, a user needs both. |
+| `AUTH_ALLOWED_EMAILS` | optional: comma-separated addresses, matched against `email`, else `preferred_username`. With a role set too, a user needs both. Entra sends `email` for members of your tenant only if you add it as an optional claim, so without that this matches the sign-in name (UPN). |
 | `SESSION_SECRET` | `openssl rand -hex 32`. Changing it signs everyone out. |
-| `PUBLIC_BASE_URL` | e.g. `https://metrics.example.com`. Builds the redirect URI and is the only origin accepted on `POST`s. Without it, both come from the request's host. |
+| `PUBLIC_BASE_URL` | e.g. `https://metrics.example.com`. Builds the redirect URI and is the only origin accepted on `POST`s. A sign-in started on any other host (the `*.vercel.app` URL, `127.0.0.1`) is sent here first. **Required on Vercel production.** On a Vercel preview, leave it unset: it defaults to the branch URL (`https://$VERCEL_BRANCH_URL`). Elsewhere, without it, both come from the request's host. Locally: `http://localhost:8000`. |
 | `SESSION_MAX_HOURS` | default `12` |
 | `AUTH_DISABLED` | `1` turns sign-in off for local development. Ignored on Vercel (when `VERCEL` is set). |
 

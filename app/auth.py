@@ -11,7 +11,9 @@ Environment:
   OIDC_CLIENT_SECRET   a client secret of that registration
   SESSION_SECRET       random, at least 32 characters (openssl rand -hex 32). Changing it signs everyone out.
   PUBLIC_BASE_URL      e.g. https://metrics.example.com: builds the redirect URI and is the only origin
-                       accepted on POSTs. Without it, both come from the request's own host.
+                       accepted on POSTs; sign-ins started on any other host are sent there first.
+                       Required on Vercel production. On a Vercel preview it defaults to the branch URL
+                       (https://$VERCEL_BRANCH_URL); elsewhere, without it, both come from the request's host.
   AUTH_REQUIRED_ROLE   an app role the user must hold (Entra: the "roles" claim). Recommended.
   AUTH_ALLOWED_EMAILS  comma-separated addresses, matched against "email", else "preferred_username"
                        At least one of AUTH_REQUIRED_ROLE / AUTH_ALLOWED_EMAILS must be set.
@@ -90,6 +92,12 @@ def load_settings(env: Mapping[str, str]) -> Settings:
     if not role and not emails:
         problems.append("set AUTH_REQUIRED_ROLE or AUTH_ALLOWED_EMAILS, or nobody can be let in")
     base_url = (env.get("PUBLIC_BASE_URL") or "").rstrip("/") or None
+    vercel_env = env.get("VERCEL_ENV")
+    if not base_url and vercel_env == "preview" and env.get("VERCEL_BRANCH_URL"):
+        # Previews get a new URL per deployment, but the branch URL stays put: it's the one to register.
+        base_url = "https://" + env["VERCEL_BRANCH_URL"].strip().rstrip("/")
+    if not base_url and vercel_env == "production":
+        problems.append("PUBLIC_BASE_URL must be set in production (e.g. https://metrics.example.com)")
     if base_url:
         parts = urlsplit(base_url)
         if parts.scheme not in ("http", "https") or not parts.netloc or parts.path or parts.query:
@@ -277,6 +285,11 @@ async def login(request: Request, next: Optional[str] = None):
     target = _safe_next(next)
     if s.disabled:
         return RedirectResponse(target, status_code=302)
+    if s.base_url and request.url.netloc.lower() != urlsplit(s.base_url).netloc.lower():
+        # Start on the public host: the sign-in state is kept in a cookie for this host, and the
+        # identity provider sends the browser back to the public host's callback. Hosts only, so a
+        # proxy that reports http for an https request can't cause a redirect loop.
+        return RedirectResponse(f"{s.base_url}/auth/login?next={quote(target, safe='')}", status_code=302)
     request.session["auth_next"] = target
     try:
         return await oidc_client(s).authorize_redirect(request, _redirect_uri(request, s))

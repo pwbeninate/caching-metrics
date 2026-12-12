@@ -53,7 +53,8 @@ class FakeIdP:
 
 @pytest.fixture()
 def env(db, monkeypatch):
-    for name in ("AUTH_DISABLED", "VERCEL", "AUTH_ALLOWED_EMAILS", "SESSION_MAX_HOURS"):
+    for name in ("AUTH_DISABLED", "VERCEL", "VERCEL_ENV", "VERCEL_BRANCH_URL", "AUTH_ALLOWED_EMAILS",
+                 "SESSION_MAX_HOURS"):
         monkeypatch.delenv(name, raising=False)
     for name, value in {"OIDC_ISSUER": ISSUER, "OIDC_CLIENT_ID": CLIENT_ID, "OIDC_CLIENT_SECRET": "secret",
                         "SESSION_SECRET": "s" * 40, "AUTH_REQUIRED_ROLE": ROLE, "PUBLIC_BASE_URL": BASE}.items():
@@ -130,6 +131,43 @@ def test_login_redirect_uses_pkce_state_nonce_and_the_public_base_url(env):
     assert q["redirect_uri"] == [f"{BASE}/auth/callback"]
     assert set(q["scope"][0].split()) == {"openid", "profile", "email"}
     assert q["code_challenge_method"] == ["S256"] and q["state"][0] and q["nonce"][0]
+
+
+def test_login_on_another_host_starts_over_on_the_public_one(env):
+    from app.main import app
+
+    other = TestClient(app, base_url="https://caching-metrics.vercel.app")
+    r = other.get("/auth/login?next=" + quote("/dashboard/#/cache/ABC", safe=""), follow_redirects=False)
+    assert r.status_code == 302
+    assert r.headers["location"] == f"{BASE}/auth/login?next=" + quote("/dashboard/#/cache/ABC", safe="")
+    assert "set-cookie" not in r.headers          # no sign-in state left behind on the wrong host
+    # a page on the other host goes to its own /auth/login first, which then bounces as above
+    assert other.get("/dashboard/", follow_redirects=False).headers["location"] == "/auth/login?next=%2Fdashboard%2F"
+
+
+def test_login_on_the_public_host_over_http_does_not_bounce(env):
+    from app.main import app
+
+    plain = TestClient(app, base_url=BASE.replace("https://", "http://"))   # proxy reporting the wrong scheme
+    r = plain.get("/auth/login", follow_redirects=False)
+    assert r.status_code == 302 and r.headers["location"].startswith("https://idp.test/authorize?")
+
+
+def test_preview_uses_the_branch_url(env, monkeypatch):
+    client, _ = env
+    branch = "caching-metrics-git-feature-team.vercel.app"
+    monkeypatch.delenv("PUBLIC_BASE_URL")
+    monkeypatch.setenv("VERCEL", "1")
+    monkeypatch.setenv("VERCEL_ENV", "preview")
+    monkeypatch.setenv("VERCEL_BRANCH_URL", branch)
+    from app.main import app
+
+    on_branch = TestClient(app, base_url=f"https://{branch}")
+    _, q = start(on_branch)
+    assert q["redirect_uri"] == [f"https://{branch}/auth/callback"]
+    # the deployment's own URL sends sign-in to the branch URL, whose callback is the registered one
+    r = client.get("/auth/login", follow_redirects=False)
+    assert r.headers["location"] == f"https://{branch}/auth/login?next=%2Fdashboard%2F"
 
 
 def test_sign_in_round_trip(env):
@@ -298,6 +336,9 @@ def _config(**overrides):
     ({"AUTH_REQUIRED_ROLE": None}, "nobody can be let in"),
     ({"PUBLIC_BASE_URL": "https://metrics.example.com/dashboard"}, "PUBLIC_BASE_URL"),
     ({"OIDC_CLIENT_ID": None}, "OIDC_CLIENT_ID"),
+    ({"VERCEL": "1", "VERCEL_ENV": "production"}, "PUBLIC_BASE_URL must be set in production"),
+    ({"VERCEL": "1", "VERCEL_ENV": "production", "VERCEL_BRANCH_URL": "x-git-main-team.vercel.app"},
+     "PUBLIC_BASE_URL must be set in production"),
 ])
 def test_bad_configuration_is_refused(overrides, message):
     from app import auth
@@ -313,6 +354,17 @@ def test_auth_disabled_only_off_vercel():
     with pytest.raises(auth.ConfigError):                      # on Vercel it needs the real settings
         auth.load_settings({"AUTH_DISABLED": "1", "VERCEL": "1"})
     assert _config(AUTH_DISABLED="1", VERCEL="1").disabled is False
+
+
+def test_public_base_url_by_environment():
+    branch = "caching-metrics-git-feature-team.vercel.app"
+    assert _config(VERCEL="1", VERCEL_ENV="preview", VERCEL_BRANCH_URL=branch).base_url == f"https://{branch}"
+    assert _config(VERCEL="1", VERCEL_ENV="preview", VERCEL_BRANCH_URL=branch,
+                   PUBLIC_BASE_URL="https://metrics-dev.example.com").base_url == "https://metrics-dev.example.com"
+    assert _config(VERCEL="1", VERCEL_ENV="preview").base_url is None          # falls back to the request's host
+    assert _config(VERCEL="1", VERCEL_ENV="production",
+                   PUBLIC_BASE_URL="https://metrics.example.com").base_url == "https://metrics.example.com"
+    assert _config().base_url is None                                          # off Vercel it stays optional
 
 
 def test_unreachable_identity_provider_is_a_clear_error(env, monkeypatch):
