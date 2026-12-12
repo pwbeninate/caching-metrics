@@ -268,6 +268,12 @@ The schema is created by the migrations in `migrations/` (Alembic), never at req
 is added to the model, add a migration for its column (`uv run alembic revision -m "..."`);
 `tests/test_schema.py` fails until the two match.
 
+On Vercel, every deployment runs `alembic upgrade head` during its build (`[tool.vercel.scripts]` in
+`pyproject.toml`), and a failed migration fails the deployment. A preview gets its own Neon branch and
+migrates that; a production build migrates the production database while the previous deployment is still
+serving, so a migration must not break the code that's live (add columns and tables; drop them in a later
+release).
+
 Example queries:
 
     psql "$DATABASE_URL" -c "select hostname, cache_used, cache_free, connected_clients

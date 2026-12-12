@@ -25,6 +25,11 @@ dev = [
 [tool.uv]
 package = false
 
+[tool.vercel.scripts]
+# Vercel runs this after installing dependencies and before deploying, so a failed migration fails the
+# deployment. A preview migrates its own Neon branch; production migrates the main database.
+build = "python -m alembic upgrade head"
+
 [tool.pytest.ini_options]
 pythonpath = ["."]
 testpaths = ["tests"]
