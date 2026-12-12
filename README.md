@@ -1,7 +1,9 @@
 # Content Caching Metrics
 
 HTTP service that receives content caching data from Apple Content Caching servers,
-validates it, and stores it in Postgres. No authentication; for local/lab use.
+validates it, and stores it in Postgres. The dashboard and every read API need a sign-in
+(OpenID Connect, built for Microsoft Entra ID); the ingest endpoints are open, because a cache
+can't send a credential.
 
 There are two ingest paths, with separate schemas and tables:
 
@@ -21,11 +23,12 @@ It needs Python 3.12+ (managed by [uv](https://docs.astral.sh/uv/), which instal
 
     uv sync                          # creates .venv from uv.lock
     uv run alembic upgrade head      # create or update the tables
-    uv run python serve.py
+    AUTH_DISABLED=1 uv run python serve.py     # no sign-in, for local development; see "Sign-in"
 
 `serve.py` listens on `0.0.0.0:8000` (HTTP) so other hosts can reach it. Plain
 `uvicorn app.main:app` also works but listens on localhost only.
-There is no authentication, so anyone who can reach the port can write and read data.
+Anyone who can reach the port can send reports. Reading them needs a sign-in, unless
+`AUTH_DISABLED=1` is set.
 
 | Variable | Default | |
 |---|---|---|
@@ -36,10 +39,50 @@ There is no authentication, so anyone who can reach the port can write and read 
 | `CACHING_TLS_CERT` / `CACHING_TLS_KEY` | unset | enable HTTPS (see below); set both or neither |
 | `CACHING_TLS_KEY_PASSWORD` | unset | passphrase if the key is encrypted |
 
+## Sign-in (Microsoft Entra ID)
+
+Everything except `/healthz`, `/auth/*` and the ingest routes (`PUT`/`POST /metrics`, `POST /upload`) needs a
+signed-in user. That includes the dashboard, `/api/*`, `GET /metrics`, `/uploads` and the API docs. Pages
+send the browser to sign in and come back to the same view afterwards; API calls without a session get `401`.
+Sign-in is OpenID Connect with PKCE. The session is a signed, `HttpOnly`, `Secure`, `SameSite=Lax` cookie,
+so nothing is stored on the server, and it lasts `SESSION_MAX_HOURS`.
+
+Set it up in the [Entra admin center](https://entra.microsoft.com):
+
+1. **App registrations → New registration.** Any name; *Accounts in this organizational directory only*;
+   redirect URI type **Web**: `https://<your host>/auth/callback`. Add `http://localhost:8000/auth/callback`
+   too if you'll sign in to a local copy.
+2. **Certificates & secrets → New client secret.** Copy its value for `OIDC_CLIENT_SECRET`. Secrets expire
+   (24 months at most), so put the date in your calendar.
+3. **App roles → Create app role:** display name *Dashboard user*, allowed member types *Users/Groups*,
+   value `dashboard.user`.
+4. **Enterprise applications →** your app **→ Properties:** set *Assignment required* to **Yes**. Then
+   **Users and groups → Add user/group:** add yourself (and anyone else) with the *Dashboard user* role.
+   With assignment required, Entra itself refuses everyone else; the app checks the role as well.
+
+| Variable | |
+|---|---|
+| `OIDC_ISSUER` | `https://login.microsoftonline.com/<tenant-id>/v2.0` (Overview page: *Directory (tenant) ID*). Multi-tenant issuers (`/common`, `/organizations`) are refused. |
+| `OIDC_CLIENT_ID` | *Application (client) ID* |
+| `OIDC_CLIENT_SECRET` | the secret from step 2 |
+| `AUTH_REQUIRED_ROLE` | `dashboard.user`, the role from step 3 |
+| `AUTH_ALLOWED_EMAILS` | optional: comma-separated addresses, matched against `email`, else `preferred_username`. With a role set too, a user needs both. |
+| `SESSION_SECRET` | `openssl rand -hex 32`. Changing it signs everyone out. |
+| `PUBLIC_BASE_URL` | e.g. `https://metrics.example.com`. Builds the redirect URI and is the only origin accepted on `POST`s. Without it, both come from the request's host. |
+| `SESSION_MAX_HOURS` | default `12` |
+| `AUTH_DISABLED` | `1` turns sign-in off for local development. Ignored on Vercel (when `VERCEL` is set). |
+
+`serve.py` refuses to start when these are incomplete. If the server runs anyway (on Vercel there's no
+`serve.py`), signed-in pages answer `500` with the reason in the logs, and ingest keeps working.
+
+Access is checked again on every request against the current settings, so changing `AUTH_REQUIRED_ROLE` or
+`AUTH_ALLOWED_EMAILS` takes effect at once. A role removed in Entra takes effect at that person's next
+sign-in, because it reaches the app in the sign-in token. Rotate `SESSION_SECRET` to end every session now.
+
 ## HTTPS (optional)
 
-The cache's reporting settings have no field for a bearer token or any other credential, so
-authentication isn't available. HTTPS at least keeps reports private and lets the cache verify
+The cache's reporting settings have no field for a bearer token or any other credential, so the
+ingest endpoints can't require one. HTTPS at least keeps reports private and lets the cache verify
 it is talking to your server.
 
 With `ManagementSecurityConfig` unset (`no-cert`), the cache validates the server certificate
@@ -103,6 +146,12 @@ item. Nothing reaches this server's logs.
 | `GET` | `/api/caches/{guid}` | Dashboard API: latest full report for one cache (columns, `peers`, `parents`, `payload`). |
 | `GET` | `/api/caches/{guid}/series?range=1h\|6h\|24h\|7d\|all` | Dashboard API: bucketed time series (at most about 300 points). |
 | `GET` | `/` | Redirects to `/dashboard/`. |
+| `GET` | `/auth/login?next=`, `/auth/callback` | Sign-in. `next` must be a path on this site. |
+| `POST` | `/auth/logout` | Ends the session. Same-origin requests only. |
+| `GET` | `/auth/me` | The signed-in user's name, or `401`. |
+
+Everything except `/healthz`, `/auth/*`, `PUT`/`POST /metrics` and `POST /upload` needs a sign-in
+(see "Sign-in").
 
 Invalid bodies return `422`, and the reason is logged on the server console (failing fields,
 content type, first 2000 characters of the body). Bodies over 1 MB return `413`.
@@ -138,15 +187,16 @@ To see it with data before a real cache has traffic, load synthetic reports into
 `seed_demo.py` applies migrations itself, and refuses any database whose name doesn't end in `_demo`
 unless you pass `--force`.
 
-Like the rest of the service, the dashboard and its API have no authentication.
+The header shows who is signed in, with a **Sign out** button.
 
 ## Container
 
 `Dockerfile` builds on the public `python:3.14-slim` image with only the locked runtime dependencies
 from `uv.lock` (no test tools) and runs as a non-root user (UID 10001). `compose.yaml` runs it with a
 Postgres 18 container whose data is on a named volume, so it survives rebuilds. The app container
-applies migrations each time it starts. Postgres isn't published to the host; set `POSTGRES_PASSWORD` in
-a `.env` file anyway.
+applies migrations each time it starts. It reads the sign-in settings from a `.env` file next to
+`compose.yaml` (gitignored) and won't start without them, or `AUTH_DISABLED=1`. Postgres isn't published
+to the host; set `POSTGRES_PASSWORD` in `.env` anyway.
 
     docker compose up -d --build        # http://<host>:8000/dashboard/
     docker compose logs -f

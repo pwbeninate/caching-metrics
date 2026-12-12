@@ -7,7 +7,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import api, db
+from . import api, auth, db
 from .metrics_models import CacheServerMetricsReport
 from .models import ContentCachingInformationResponse
 
@@ -37,6 +37,10 @@ async def limit_body_size(request: Request, call_next):
     if length and length.isdigit() and int(length) > MAX_BODY_BYTES:
         return JSONResponse({"detail": "Payload too large"}, status_code=413)
     return await call_next(request)
+
+
+# Sign-in: every route below needs a session except those auth.PUBLIC_ROUTES lists.
+auth.install(app)
 
 
 @app.post("/upload", status_code=201)

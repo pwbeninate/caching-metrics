@@ -6,6 +6,11 @@ services:
     # Bring the schema up to date, then serve. Fine for one instance; run migrations separately if
     # you ever run several.
     command: ["sh", "-c", "alembic upgrade head && exec python serve.py"]
+    # Sign-in settings (OIDC_*, SESSION_SECRET, AUTH_*, PUBLIC_BASE_URL; see the README) go in .env
+    # next to this file. Without them the app refuses to start, unless .env sets AUTH_DISABLED=1.
+    env_file:
+      - path: .env
+        required: false
     environment:
       DATABASE_URL: postgresql://caching:${POSTGRES_PASSWORD:-caching}@db:5432/caching
     #   CACHING_TLS_CERT: /certs/server.pem

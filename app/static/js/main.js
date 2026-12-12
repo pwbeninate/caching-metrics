@@ -1,4 +1,4 @@
-import { getCache, getCaches, getSeries } from "./api.js";
+import { getCache, getCaches, getMe, getSeries } from "./api.js";
 import { hideTip } from "./charts.js";
 import { h } from "./dom.js";
 import { detailView, errorView, loadingView, overviewView, RANGES } from "./views.js";
@@ -73,3 +73,12 @@ document.addEventListener("visibilitychange", () => { if (!document.hidden) rend
 document.getElementById("refresh").addEventListener("click", () => render({ keepFrame: true }));
 render();
 schedule();
+
+getMe().then((me) => {
+  if (!me?.auth) return;   // sign-in is off: nothing to show
+  const user = document.getElementById("user");
+  user.textContent = me.name;
+  user.title = me.login;
+  user.hidden = false;
+  document.getElementById("signout").hidden = false;
+});

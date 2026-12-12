@@ -85,6 +85,8 @@ a:hover { text-decoration: underline; }
 .topbar { background: var(--color-surface); border-bottom: 1px solid var(--color-border-subtle); position: sticky; top: 0; z-index: 5; }
 .topbar-inner { display: flex; align-items: center; justify-content: space-between; min-height: 56px; }
 .topbar-right { display: flex; align-items: center; gap: var(--space-3); }
+.topbar-right form.inline { margin: 0; }
+.topbar-right form.inline:not([hidden]) { display: contents; }
 .brand { color: var(--color-text); font-weight: 650; font-size: 17px; }
 .brand:hover { text-decoration: none; }
 

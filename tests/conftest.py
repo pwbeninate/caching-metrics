@@ -47,7 +47,10 @@ def db(database_url, monkeypatch):
 
 
 @pytest.fixture()
-def client(db):
+def client(db, monkeypatch):
+    """The app with sign-in off: these tests are about storage and the API, tests/test_auth.py covers sign-in."""
+    monkeypatch.setenv("AUTH_DISABLED", "1")
+    monkeypatch.delenv("VERCEL", raising=False)
     from app.main import app
 
     return TestClient(app)

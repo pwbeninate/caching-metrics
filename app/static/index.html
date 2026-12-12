@@ -15,6 +15,10 @@
       <div class="topbar-right">
         <span id="updated" class="sub" aria-live="polite"></span>
         <button type="button" id="refresh" class="btn tertiary">Refresh</button>
+        <span id="user" class="sub" hidden></span>
+        <form id="signout" class="inline" method="post" action="/auth/logout" hidden>
+          <button type="submit" class="btn tertiary">Sign out</button>
+        </form>
       </div>
     </div>
   </header>
