@@ -128,6 +128,38 @@ To see it with data before a real cache has traffic, load synthetic reports into
 
 Like the rest of the service, the dashboard and its API have no authentication.
 
+## Container
+
+`Dockerfile` builds on the public `python:3.14-slim` image with only the runtime dependencies
+(`requirements-runtime.txt`). It runs as a non-root user (UID 10001) and keeps the database at
+`/data/metrics.db`. With `compose.yaml` that's a named volume, so data survives rebuilds:
+
+    docker compose up -d --build        # http://<host>:8000/dashboard/
+    docker compose logs -f
+    docker compose down                 # keeps the data; add -v to delete it
+
+Without Compose:
+
+    docker build -t caching-metrics .
+    docker run -d --name caching-metrics --restart unless-stopped \
+        -p 8000:8000 -v caching-metrics-data:/data caching-metrics
+
+- **Copy the database out** with `docker cp caching-metrics:/data/metrics.db ./metrics.db` (under Compose
+  the container is named `<project>-caching-metrics-1`; see `docker compose ps`).
+- **HTTPS:** run `scripts/make-certs.sh` on the host, then uncomment the TLS lines in `compose.yaml`. They
+  mount only `server.pem` and `server.key` read-only and set `CACHING_TLS_CERT`/`CACHING_TLS_KEY`. With
+  `docker run`, add `-v "$PWD/certs/server.pem:/certs/server.pem:ro" -v "$PWD/certs/server.key:/certs/server.key:ro"
+  -e CACHING_TLS_CERT=/certs/server.pem -e CACHING_TLS_KEY=/certs/server.key`.
+- **On Linux hosts,** bind-mounted files keep their host owner, and `server.key` is mode 600, so UID 10001 can't
+  read it. Run `sudo chown 10001 certs/server.key`. A host directory mounted at `/data` instead of the named
+  volume must be writable by UID 10001 too. Docker Desktop on macOS presents bind mounts as owned by the
+  container user, so neither step is needed there.
+- **For x86 servers,** a Mac builds an arm64 image. Build both with
+  `docker buildx build --platform linux/amd64,linux/arm64 -t <registry>/caching-metrics --push .`
+- The image leaves out tests, `samples/`, `scripts/` and `pinning.py`; run those from a checkout. The demo
+  seeder's safety check only recognizes `./data/metrics.db`, so don't point it at the container's database.
+- The container health check calls `/healthz` (over HTTPS when TLS is set) every 30 seconds.
+
 ## Pointing a cache at it
 
 Caches on macOS 27+ report on their own when the `com.apple.configuration.content-cache.settings`
