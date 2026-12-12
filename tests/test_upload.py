@@ -2,17 +2,8 @@ import json
 import pathlib
 
 import pytest
-from fastapi.testclient import TestClient
 
 SAMPLE = json.loads((pathlib.Path(__file__).parent.parent / "samples/sample.json").read_text())
-
-
-@pytest.fixture()
-def client(tmp_path, monkeypatch):
-    monkeypatch.setenv("CACHING_DB", str(tmp_path / "t.db"))
-    from app.main import app
-
-    return TestClient(app)
 
 
 def test_valid_upload_roundtrip(client):
@@ -96,42 +87,10 @@ def test_metrics_all_fields_are_columns(client):
     # every scalar field present in the report is stored in its own column
     for name, col, _ in db.METRIC_FIELDS:
         if name in METRICS:
-            expected = METRICS[name]
-            expected = int(expected) if isinstance(expected, bool) else expected
-            assert got[col] == expected, name
+            assert got[col] == METRICS[name] and type(got[col]) is type(METRICS[name]), name
     assert len(db.METRIC_FIELDS) == 86
     assert got["hostname"] == METRICS["hostname"]
     assert got["peers"][0]["address"] == "192.168.1.240"
-    assert got["peers"][0]["friendly"] == 1
+    assert got["peers"][0]["friendly"] is True
     assert json.loads(got["peers"][0]["details"])["cache-size"] == 350000000000
     assert got["parents"][0]["guid"] == "AAAA"
-
-
-def test_metrics_migrates_old_table(tmp_path, monkeypatch):
-    import sqlite3
-
-    path = str(tmp_path / "old.db")
-    monkeypatch.setenv("CACHING_DB", path)
-    conn = sqlite3.connect(path)
-    conn.execute(
-        "CREATE TABLE metrics_reports (id INTEGER PRIMARY KEY AUTOINCREMENT, received_at TEXT NOT NULL,"
-        " report_date TEXT NOT NULL, server_guid TEXT NOT NULL, hostname TEXT NOT NULL, hardware TEXT,"
-        " build_version TEXT, active INTEGER, cache_used INTEGER, cache_free INTEGER, cache_limit INTEGER,"
-        " bytes_from_cache_to_client INTEGER, bytes_from_origin_to_client INTEGER,"
-        " requests_from_client INTEGER, raw_json TEXT NOT NULL)"
-    )
-    conn.execute(
-        "INSERT INTO metrics_reports (received_at, report_date, server_guid, hostname, raw_json)"
-        " VALUES ('t', 'd', 'g', 'h', ?)",
-        (json.dumps(METRICS),),
-    )
-    conn.commit()
-    conn.close()
-    from app import db
-
-    got = db.get_metrics(1)
-    assert got["cpu_load"] == METRICS.get("cpuLoad")
-    assert got["period"] == METRICS["period"]
-    assert got["peers"][0]["port"] == 49461
-    db.get_metrics(1)  # a second connect must not duplicate child rows
-    assert len(db.get_metrics(1)["peers"]) == 1

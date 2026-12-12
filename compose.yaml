@@ -3,17 +3,38 @@ services:
     build: .
     image: caching-metrics:latest
     restart: unless-stopped
-    ports:
-      - "8000:8000"   # host:container. If you set CACHING_PORT, change the container side to match.
-    volumes:
-      - metrics-data:/data
-      # HTTPS: run scripts/make-certs.sh first, then uncomment these and the environment block.
-      # Only the server cert and key are mounted; ca.key stays on the host.
-      # - ./certs/server.pem:/certs/server.pem:ro
-      # - ./certs/server.key:/certs/server.key:ro
-    # environment:
+    # Bring the schema up to date, then serve. Fine for one instance; run migrations separately if
+    # you ever run several.
+    command: ["sh", "-c", "alembic upgrade head && exec python serve.py"]
+    environment:
+      DATABASE_URL: postgresql://caching:${POSTGRES_PASSWORD:-caching}@db:5432/caching
     #   CACHING_TLS_CERT: /certs/server.pem
     #   CACHING_TLS_KEY: /certs/server.key
+    ports:
+      - "8000:8000"   # host:container. If you set CACHING_PORT, change the container side to match.
+    # HTTPS: run scripts/make-certs.sh first, then uncomment these and the two TLS variables above.
+    # Only the server cert and key are mounted; ca.key stays on the host.
+    # volumes:
+    #   - ./certs/server.pem:/certs/server.pem:ro
+    #   - ./certs/server.key:/certs/server.key:ro
+    depends_on:
+      db:
+        condition: service_healthy
+
+  db:
+    image: postgres:18
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: caching
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-caching}   # not published to the host; set it in .env anyway
+      POSTGRES_DB: caching
+    volumes:
+      - pg-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "caching", "-d", "caching"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
 
 volumes:
-  metrics-data:
+  pg-data:

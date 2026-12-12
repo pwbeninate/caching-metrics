@@ -1,27 +1,30 @@
 # Content Caching Metrics service on the public Python slim image.
+# Needs a Postgres database (DATABASE_URL); run "alembic upgrade head" before first start.
 FROM python:3.14-slim
 
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
-    PIP_NO_CACHE_DIR=1 \
-    PIP_ROOT_USER_ACTION=ignore \
-    CACHING_DB=/data/metrics.db
-
-# Dependencies first, so code changes don't reinstall them. Tests and their tools stay out.
-COPY requirements-runtime.txt /tmp/
-RUN pip install -r /tmp/requirements-runtime.txt && rm /tmp/requirements-runtime.txt
-
-# Non-root user. /data is created and chowned before VOLUME, so an empty named volume starts out owned by it.
-RUN groupadd --gid 10001 app \
- && useradd --uid 10001 --gid app --no-create-home --shell /usr/sbin/nologin app \
- && mkdir /data && chown app:app /data
+    UV_PROJECT_ENVIRONMENT=/opt/venv \
+    UV_PYTHON_DOWNLOADS=never \
+    UV_LINK_MODE=copy \
+    UV_NO_CACHE=1 \
+    PATH=/opt/venv/bin:$PATH
 
 WORKDIR /srv
+
+# Locked runtime dependencies only (no test tools). uv is mounted for this step, not kept in the image.
+COPY pyproject.toml uv.lock .python-version ./
+RUN --mount=from=ghcr.io/astral-sh/uv:0.13,source=/uv,target=/bin/uv \
+    uv sync --frozen --no-dev --no-install-project
+
+RUN groupadd --gid 10001 app \
+ && useradd --uid 10001 --gid app --no-create-home --shell /usr/sbin/nologin app
+
 COPY app ./app
-COPY serve.py .
+COPY migrations ./migrations
+COPY serve.py alembic.ini ./
 
 USER 10001:10001
-VOLUME /data
 EXPOSE 8000
 
 # No curl in slim. Uses https when TLS is configured; unverified because 127.0.0.1 isn't in the certificate.

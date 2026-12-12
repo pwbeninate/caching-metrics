@@ -1,7 +1,7 @@
 # Content Caching Metrics
 
 HTTP service that receives content caching data from Apple Content Caching servers,
-validates it, and stores it in SQLite. No authentication; for local/lab use.
+validates it, and stores it in Postgres. No authentication; for local/lab use.
 
 There are two ingest paths, with separate schemas and tables:
 
@@ -12,8 +12,16 @@ There are two ingest paths, with separate schemas and tables:
 
 ## Run
 
-    python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
-    .venv/bin/python serve.py
+It needs Python 3.12+ (managed by [uv](https://docs.astral.sh/uv/), which installs 3.14 from
+`.python-version`) and a Postgres database. The quickest database is a container:
+
+    docker run -d --name caching-pg -e POSTGRES_PASSWORD=caching -e POSTGRES_DB=caching \
+        -p 127.0.0.1:5432:5432 -v caching-pg:/var/lib/postgresql postgres:18
+    export DATABASE_URL=postgresql://postgres:caching@127.0.0.1:5432/caching
+
+    uv sync                          # creates .venv from uv.lock
+    uv run alembic upgrade head      # create or update the tables
+    uv run python serve.py
 
 `serve.py` listens on `0.0.0.0:8000` (HTTP) so other hosts can reach it. Plain
 `uvicorn app.main:app` also works but listens on localhost only.
@@ -21,7 +29,9 @@ There is no authentication, so anyone who can reach the port can write and read 
 
 | Variable | Default | |
 |---|---|---|
-| `CACHING_DB` | `./data/metrics.db` | database path |
+| `DATABASE_URL` | required | `postgresql://user:password@host:port/dbname` |
+| `DATABASE_URL_UNPOOLED` | unset | direct connection for migrations, when `DATABASE_URL` goes through a pooler (Neon sets both) |
+| `CACHING_DB_POOL_SIZE` | `5` | most database connections one process opens |
 | `CACHING_HOST` / `CACHING_PORT` | `0.0.0.0` / `8000` | bind address |
 | `CACHING_TLS_CERT` / `CACHING_TLS_KEY` | unset | enable HTTPS (see below); set both or neither |
 | `CACHING_TLS_KEY_PASSWORD` | unset | passphrase if the key is encrypted |
@@ -39,7 +49,7 @@ certificate from a CA the cache Macs already trust, or make a private CA and tru
     scripts/make-certs.sh cache-metrics.example.com 192.168.1.10      # hostname, then any IPs
     sudo security add-trusted-cert -d -r trustRoot \
         -k /Library/Keychains/System.keychain certs/ca.pem             # on each caching server
-    CACHING_TLS_CERT=certs/server.pem CACHING_TLS_KEY=certs/server.key .venv/bin/python serve.py
+    CACHING_TLS_CERT=certs/server.pem CACHING_TLS_KEY=certs/server.key uv run python serve.py
 
 The hostname the cache uses in `ManagementStatusTarget` must be one of the names or IPs given to
 `make-certs.sh` (they go in the certificate's subjectAltName). The server certificate is valid for
@@ -84,7 +94,7 @@ item. Nothing reaches this server's logs.
 | Method | Path | Notes |
 |---|---|---|
 | `PUT`, `POST` | `/metrics` | Metrics report. Returns `202`. Both methods are accepted: Apple's declaration docs say PUT, the OpenAPI spec says POST. |
-| `GET` | `/metrics?limit=100` | Newest first, all scalar columns (no `raw_json`, no peers/parents). |
+| `GET` | `/metrics?limit=100` | Newest first, all scalar columns (no `payload`, no peers/parents). |
 | `GET` | `/metrics/{id}` | One report: columns, `parents`, `peers`, and the original `payload`. |
 | `POST` | `/upload` | MDM response. Returns `201`. |
 | `GET` | `/uploads`, `/uploads/{id}` | Stored MDM responses. Empty unless something posts to `/upload`. |
@@ -98,7 +108,7 @@ Invalid bodies return `422`, and the reason is logged on the server console (fai
 content type, first 2000 characters of the body). Bodies over 1 MB return `413`.
 
 Unknown fields are accepted, so new OS fields don't break ingest. The full original JSON is
-always kept in `raw_json`.
+always kept in `payload`.
 
 ## Dashboard
 
@@ -121,43 +131,45 @@ step, no npm, no external requests. It has light and dark modes and uses only ge
 
 To see it with data before a real cache has traffic, load synthetic reports into a separate database:
 
-    CACHING_DB=/tmp/demo.db .venv/bin/python scripts/seed_demo.py
-    CACHING_DB=/tmp/demo.db .venv/bin/python serve.py
+    docker exec caching-pg createdb -U postgres caching_demo
+    DATABASE_URL=postgresql://postgres:caching@127.0.0.1:5432/caching_demo uv run python scripts/seed_demo.py
+    DATABASE_URL=postgresql://postgres:caching@127.0.0.1:5432/caching_demo uv run python serve.py
 
-`seed_demo.py` refuses to write to the default `data/metrics.db` unless you pass `--force`.
+`seed_demo.py` applies migrations itself, and refuses any database whose name doesn't end in `_demo`
+unless you pass `--force`.
 
 Like the rest of the service, the dashboard and its API have no authentication.
 
 ## Container
 
-`Dockerfile` builds on the public `python:3.14-slim` image with only the runtime dependencies
-(`requirements-runtime.txt`). It runs as a non-root user (UID 10001) and keeps the database at
-`/data/metrics.db`. With `compose.yaml` that's a named volume, so data survives rebuilds:
+`Dockerfile` builds on the public `python:3.14-slim` image with only the locked runtime dependencies
+from `uv.lock` (no test tools) and runs as a non-root user (UID 10001). `compose.yaml` runs it with a
+Postgres 18 container whose data is on a named volume, so it survives rebuilds. The app container
+applies migrations each time it starts. Postgres isn't published to the host; set `POSTGRES_PASSWORD` in
+a `.env` file anyway.
 
     docker compose up -d --build        # http://<host>:8000/dashboard/
     docker compose logs -f
     docker compose down                 # keeps the data; add -v to delete it
 
-Without Compose:
+Without Compose, give it any Postgres and run the migrations once before starting it:
 
     docker build -t caching-metrics .
+    docker run --rm -e DATABASE_URL=postgresql://... caching-metrics alembic upgrade head
     docker run -d --name caching-metrics --restart unless-stopped \
-        -p 8000:8000 -v caching-metrics-data:/data caching-metrics
+        -p 8000:8000 -e DATABASE_URL=postgresql://... caching-metrics
 
-- **Copy the database out** with `docker cp caching-metrics:/data/metrics.db ./metrics.db` (under Compose
-  the container is named `<project>-caching-metrics-1`; see `docker compose ps`).
+- **Back up the database** with `docker compose exec db pg_dump -U caching caching > backup.sql`.
 - **HTTPS:** run `scripts/make-certs.sh` on the host, then uncomment the TLS lines in `compose.yaml`. They
   mount only `server.pem` and `server.key` read-only and set `CACHING_TLS_CERT`/`CACHING_TLS_KEY`. With
   `docker run`, add `-v "$PWD/certs/server.pem:/certs/server.pem:ro" -v "$PWD/certs/server.key:/certs/server.key:ro"
   -e CACHING_TLS_CERT=/certs/server.pem -e CACHING_TLS_KEY=/certs/server.key`.
 - **On Linux hosts,** bind-mounted files keep their host owner, and `server.key` is mode 600, so UID 10001 can't
-  read it. Run `sudo chown 10001 certs/server.key`. A host directory mounted at `/data` instead of the named
-  volume must be writable by UID 10001 too. Docker Desktop on macOS presents bind mounts as owned by the
-  container user, so neither step is needed there.
+  read it. Run `sudo chown 10001 certs/server.key`. Docker Desktop on macOS presents bind mounts as owned by
+  the container user, so that step isn't needed there.
 - **For x86 servers,** a Mac builds an arm64 image. Build both with
   `docker buildx build --platform linux/amd64,linux/arm64 -t <registry>/caching-metrics --push .`
-- The image leaves out tests, `samples/`, `scripts/` and `pinning.py`; run those from a checkout. The demo
-  seeder's safety check only recognizes `./data/metrics.db`, so don't point it at the container's database.
+- The image leaves out tests, `samples/`, `scripts/` and `pinning.py`; run those from a checkout.
 - The container health check calls `/healthz` (over HTTPS when TLS is set) every 30 seconds.
 
 ## Pointing a cache at it
@@ -179,19 +191,33 @@ To confirm it works, check the `content-cache.status` status item (`sending-repo
 ## Database
 
 `metrics_reports` has one column per scalar field of the report (86 columns, snake_case:
-`serverGUID` is `server_guid`, `cpuLoad` is `cpu_load`, and so on), generated from the model in
+`serverGUID` is `server_guid`, `cpuLoad` is `cpu_load`, and so on), named and typed from the model in
 `app/metrics_models.py`. `parents` and `peers` go in `metrics_parents` and `metrics_peers`, one row
-per cache, linked by `report_id`. Booleans are stored as 0/1, dates as the ISO 8601 text the cache sent.
+per cache, linked by `report_id` (deleting a report deletes them). Integers are `bigint` (byte counters
+pass 2 GiB), booleans are `boolean`, dates are the ISO 8601 text the cache sent, `received_at` is a
+`timestamptz`, and the original report is in `payload` (`jsonb`).
 
-Older databases are migrated automatically on first use: missing columns are added and backfilled
-from `raw_json`.
+The schema is created by the migrations in `migrations/` (Alembic), never at request time. When a field
+is added to the model, add a migration for its column (`uv run alembic revision -m "..."`);
+`tests/test_schema.py` fails until the two match.
 
 Example queries:
 
-    sqlite3 data/metrics.db "select hostname, cache_used, cache_free, connected_clients
+    psql "$DATABASE_URL" -c "select hostname, cache_used, cache_free, connected_clients
                              from metrics_reports order by id desc limit 5"
-    sqlite3 data/metrics.db "select address, json_extract(details, '\$.\"cache-size\"')
+    psql "$DATABASE_URL" -c "select address, (details::jsonb)->'cache-size'
                              from metrics_peers where report_id = 1"
+    psql "$DATABASE_URL" -c "select payload->>'buildVersion' from metrics_reports order by id desc limit 1"
+
+### Moving from the SQLite version
+
+Versions before Postgres kept everything in `data/metrics.db`. Copy it over once:
+
+    DATABASE_URL=postgresql://... uv run python scripts/import_sqlite.py data/metrics.db
+
+Each report is replayed from its original JSON through the normal insert code, keeping when it arrived.
+The script applies migrations first, opens the SQLite file read-only, and refuses to add to a database that
+already has reports unless you pass `--append`.
 
 ## Spec notes
 
@@ -203,8 +229,13 @@ Example queries:
 
 ## Test
 
-    .venv/bin/pytest                       # service, API, HTTPS launcher, pinning
-    node --test tests/js/*.test.mjs        # dashboard: formatting helpers and a render smoke test (Node 20+)
+    docker run -d --rm --name cm-pg-test -e POSTGRES_PASSWORD=test -e POSTGRES_DB=caching_test \
+        -p 127.0.0.1:55432:5432 postgres:18          # throwaway database for the tests
+    uv run pytest                                    # service, API, schema, importer, HTTPS launcher, pinning
+    node --test tests/js/*.test.mjs                  # dashboard: formatting helpers and a render smoke test (Node 20+)
+
+The Python tests empty their database before each test. `TEST_DATABASE_URL` points them elsewhere; they
+refuse a database whose name doesn't contain `test`.
 
 The JS render tests run the real view and chart code against a small fake DOM and check the markup (no `NaN`,
 escaped device text, empty states). They don't check layout or styling, so look at the dashboard in a browser.

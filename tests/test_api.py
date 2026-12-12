@@ -3,7 +3,6 @@ import pathlib
 from datetime import datetime, timedelta, timezone
 
 import pytest
-from fastapi.testclient import TestClient
 
 METRICS = json.loads((pathlib.Path(__file__).parent.parent / "samples/metrics_report.json").read_text())
 G1 = "11111111-AAAA-4AAA-8AAA-000000000001"
@@ -11,12 +10,8 @@ G2 = "22222222-BBBB-4BBB-8BBB-000000000002"
 
 
 @pytest.fixture()
-def env(tmp_path, monkeypatch):
-    monkeypatch.setenv("CACHING_DB", str(tmp_path / "api.db"))
-    from app import db
-    from app.main import app
-
-    return TestClient(app), db
+def env(client, db):
+    return client, db
 
 
 def add(db, guid, minutes_ago, **fields):

@@ -1,10 +1,11 @@
 """Fill a database with synthetic reports so the dashboard has something to show.
 
-    CACHING_DB=/tmp/demo.db python scripts/seed_demo.py
+    DATABASE_URL=postgresql://user:password@host/caching_demo uv run python scripts/seed_demo.py
 
 Three caches over 24 hours: one healthy and busy, one nearly full, one that stopped
-reporting. Traffic counters follow Apple's schema (per-report deltas). Refuses to touch the
-default database (data/metrics.db) unless --force is given.
+reporting. Traffic counters follow Apple's schema (per-report deltas). Applies migrations first.
+Refuses any database whose name doesn't end in "_demo" unless --force is given, so demo data
+can't land in the real one.
 """
 import argparse
 import math
@@ -16,7 +17,9 @@ from datetime import datetime, timedelta, timezone
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 
-from app import db  # noqa: E402
+from psycopg.conninfo import conninfo_to_dict  # noqa: E402
+
+from app import db, migrate  # noqa: E402
 
 GB = 1024 ** 3
 STEP = 300  # seconds between reports
@@ -100,14 +103,15 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--hours", type=int, default=24)
     ap.add_argument("--seed", type=int, default=1)
-    ap.add_argument("--force", action="store_true", help="allow writing to the default data/metrics.db")
+    ap.add_argument("--force", action="store_true", help="allow a database whose name doesn't end in _demo")
     args = ap.parse_args(argv)
 
-    default = os.path.abspath("./data/metrics.db")
-    if os.path.abspath(db.db_path()) == default and not args.force:
-        print(f"error: refusing to add demo data to {default}. Set CACHING_DB to another file "
-              "(or pass --force).", file=sys.stderr)
+    name = conninfo_to_dict(db.database_url()).get("dbname", "")
+    if not name.endswith("_demo") and not args.force:
+        print(f"error: refusing to add demo data to {db.describe_database()}. Use a database whose name "
+              "ends in _demo (or pass --force).", file=sys.stderr)
         return 1
+    migrate.upgrade()
 
     rng = random.Random(args.seed)
     now = datetime.now(timezone.utc)
@@ -115,12 +119,12 @@ def main(argv=None) -> int:
     for c in CACHES:
         end = now - timedelta(seconds=c["age"])
         n = args.hours * 3600 // STEP
-        for i in range(n):
-            t = end - timedelta(seconds=STEP * (n - 1 - i))
-            report = make_report(c, t, i, n, rng)
-            db.insert_metrics(report, received_at=t.isoformat())
-            total += 1
-    print(f"Inserted {total} reports for {len(CACHES)} caches into {db.db_path()}")
+        with db.transaction() as conn:
+            for i in range(n):
+                t = end - timedelta(seconds=STEP * (n - 1 - i))
+                db.insert_metrics_with(conn, make_report(c, t, i, n, rng), received_at=t)
+                total += 1
+    print(f"Inserted {total} reports for {len(CACHES)} caches into {db.describe_database()}")
     return 0
 
 
