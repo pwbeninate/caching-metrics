@@ -10,6 +10,10 @@ const STATUS = {
   ok: { label: "Healthy", icon: "M5 12l4 4 10-10" },
   stale: { label: "Not reporting", icon: "M12 7v5l3 2M12 3a9 9 0 100 18 9 9 0 000-18z" },
   inactive: { label: "Inactive", icon: "M9 6v12M15 6v12" },
+  never: { label: "Never reported", icon: "M12 3a9 9 0 100 18 9 9 0 000-18zM8 12h8" },
+  // registry states
+  active: { label: "Active", icon: "M5 12l4 4 10-10" },
+  revoked: { label: "Revoked", icon: "M6 6l12 12M18 6L6 18" },
 };
 
 function icon(path) {
@@ -23,7 +27,8 @@ export function badge(status) {
   return h("span", { class: `badge ${status}` }, icon(s.icon), s.label);
 }
 
-const link = (guid) => `#/cache/${encodeURIComponent(guid)}`;
+const link = (id) => `#/cache/${encodeURIComponent(id)}`;
+const REGISTRY = "#/registry";
 
 function stateBlock(kind, title, body) {
   return h("div", { class: `state ${kind}`, role: kind === "error" ? "alert" : "status" },
@@ -62,18 +67,20 @@ export function overviewView(data) {
   const { caches, totals } = data;
   if (!caches.length) {
     return h("section", {}, h("h1", { text: "Content caches" }),
-      stateBlock("empty", "No caches have reported yet",
-        "Point a cache's ManagementStatusTarget at /metrics, or load demo data with scripts/seed_demo.py."));
+      stateBlock("empty", "No caches registered yet",
+        "Register a cache, then deliver its declaration to that Mac. It shows up here after its first report."),
+      h("p", {}, h("a", { href: REGISTRY, class: "btn primary", text: "Register a cache" })));
   }
-  const healthy = totals.caches - totals.stale - totals.inactive;
+  const never = totals.never || 0;
+  const healthy = totals.caches - totals.stale - totals.inactive - never;
   const total = totals.cache_used + totals.cache_free;
   const ratio = total > 0 ? totals.cache_used / total : null;
+  const problems = [totals.stale && `${totals.stale} not reporting`, totals.inactive && `${totals.inactive} inactive`,
+    never && `${never} never reported`].filter(Boolean);
   const hero = h("div", { class: "hero" },
     h("div", { class: "hero-value", text: `${healthy} of ${totals.caches}` }),
     h("div", { class: "hero-label", text: totals.caches === 1 ? "cache healthy" : "caches healthy" }),
-    totals.stale || totals.inactive
-      ? h("div", { class: "hero-sub", text: [totals.stale && `${totals.stale} not reporting`, totals.inactive && `${totals.inactive} inactive`].filter(Boolean).join(" · ") })
-      : null);
+    problems.length ? h("div", { class: "hero-sub", text: problems.join(" · ") }) : null);
   const tiles = h("div", { class: "tiles" },
     stat("Cache used", formatBytes(totals.cache_used),
       h("div", {}, meter(ratio, meterSeverity(ratio), "Fleet cache used"),
@@ -83,9 +90,17 @@ export function overviewView(data) {
       servedSplit(totals.served_24h)));
 
   const rows = caches.map((c) => {
+    if (c.status === "never") {
+      return h("tr", {},
+        h("td", {}, h("span", { text: c.name }), h("div", { class: "sub", text: "Waiting for its first report" })),
+        h("td", {}, badge(c.status)),
+        h("td", { class: "sub", text: "—" }), h("td", { class: "num sub", text: "—" }),
+        h("td", { class: "sub", text: "—" }), h("td", { class: "sub", text: "—" }), h("td", {}));
+    }
     const r = usedRatio(c);
+    const host = [c.hostname !== c.name && c.hostname, c.hardware].filter(Boolean).join(" · ");
     return h("tr", {},
-      h("td", {}, h("a", { href: link(c.server_guid), text: c.hostname }), h("div", { class: "sub", text: c.hardware || "" })),
+      h("td", {}, h("a", { href: link(c.id), text: c.name }), h("div", { class: "sub", text: host })),
       h("td", {}, badge(c.status)),
       h("td", { class: "meter-cell" },
         meter(r, meterSeverity(r), `${c.hostname} cache used`),
@@ -165,9 +180,11 @@ export function detailView(cache, series, range, ui, onRange) {
 
   const header = h("header", { class: "detail-head" },
     h("a", { href: "#/", class: "back", text: "← All caches" }),
-    h("div", { class: "title-row" }, h("h1", { text: cache.hostname }), badge(cache.status)),
+    h("div", { class: "title-row" }, h("h1", { text: cache.cache?.name || cache.hostname }), badge(cache.status),
+      cache.cache?.status === "revoked" ? badge("revoked") : null),
     h("p", { class: "sub" },
-      [cache.hardware, cache.build_version && `build ${cache.build_version}`, `last report ${formatAge(cache.age_seconds)}`]
+      [cache.cache?.name && cache.cache.name !== cache.hostname && cache.hostname, cache.hardware,
+        cache.build_version && `build ${cache.build_version}`, `last report ${formatAge(cache.age_seconds)}`]
         .filter(Boolean).join(" · ")),
     h("dl", { class: "facts" },
       fact("Server GUID", cache.server_guid, true),
@@ -258,4 +275,98 @@ function cacheTable(title, rows, withFriendly) {
 
 function prettyDetails(d) {
   try { return JSON.stringify(JSON.parse(d), null, 2); } catch { return String(d); }
+}
+
+// ---- registry ------------------------------------------------------------------
+const ageOf = (iso) => (iso ? (Date.now() - Date.parse(iso)) / 1000 : null);
+const dateOf = (iso) => (iso ? formatDateTime(Date.parse(iso) / 1000) : "—");
+
+function copyButton(label, value) {
+  return h("button", {
+    type: "button", class: "btn secondary", text: label,
+    onclick: async (e) => {
+      const btn = e.currentTarget;
+      try {
+        await navigator.clipboard.writeText(value);
+        btn.textContent = "Copied";
+      } catch {
+        btn.textContent = "Couldn't copy: select the text instead";
+      }
+      setTimeout(() => { btn.textContent = label; }, 2500);
+    },
+  });
+}
+
+/** A just-issued token: its ingest URL and declaration. The server can't show them again. */
+function issuedPanel(issued, onDone) {
+  const json = JSON.stringify(issued.declaration, null, 2);
+  const others = issued.cache.tokens.filter((t) => !t.revoked_at && t.id !== issued.token.id).length;
+  return h("section", { class: "card issued", tabindex: "-1", "aria-labelledby": "issued-title" },
+    h("h2", { id: "issued-title", text: "Copy this now. It won't be shown again." }),
+    h("p", { text: `${issued.cache.name} reports to this URL. Deliver the declaration to that Mac with Jamf Pro; its first report links the cache to this entry.` }),
+    others ? h("p", { class: "sub", text: "Once the cache has reported through this new token, revoke its older one." }) : null,
+    h("h3", { text: "Ingest URL" }),
+    h("pre", { class: "secret", text: issued.target_url }),
+    copyButton("Copy URL", issued.target_url),
+    h("h3", { text: "Declaration (com.apple.configuration.content-cache.settings)" }),
+    h("pre", { class: "secret", text: json }),
+    copyButton("Copy declaration", json),
+    h("div", { class: "actions" }, h("button", { type: "button", class: "btn primary", text: "Done", onclick: onDone })));
+}
+
+function field(id, label, input) {
+  return h("div", { class: "field" }, h("label", { for: id, text: label }), input);
+}
+
+function tokenList(c, act) {
+  if (!c.tokens.length) return h("span", { class: "sub", text: "No tokens" });
+  return h("ul", { class: "tokens" }, c.tokens.map((t) => h("li", {},
+    h("span", { text: `Token ${t.id} ` }),
+    h("span", { class: "sub", text: t.revoked_at
+      ? `revoked ${dateOf(t.revoked_at)}`
+      : `issued ${dateOf(t.created_at)} · ${t.last_used_at ? `last used ${formatAge(ageOf(t.last_used_at))}` : "never used"}` }),
+    !t.revoked_at && c.status === "active"
+      ? h("button", { type: "button", class: "btn tertiary small", text: "Revoke", "aria-label": `Revoke token ${t.id} of ${c.name}`, onclick: () => act.revokeToken(c, t) })
+      : null)));
+}
+
+export function registryView(caches, ui, act) {
+  const draft = ui.draft;
+  const form = h("form", { class: "card register", onsubmit: (e) => { e.preventDefault(); act.register(); } },
+    h("h2", { text: "Register a cache" }),
+    h("div", { class: "fields" },
+      field("reg-name", "Name", h("input", { id: "reg-name", required: true, maxlength: 100, autocomplete: "off", value: draft.name,
+        oninput: (e) => { draft.name = e.target.value; } })),
+      field("reg-notes", "Notes (optional)", h("input", { id: "reg-notes", maxlength: 1000, autocomplete: "off", value: draft.notes,
+        oninput: (e) => { draft.notes = e.target.value; } }))),
+    h("div", { class: "actions" }, h("button", { type: "submit", class: "btn primary", text: "Register and get its URL" })));
+
+  const rows = caches.map((c) => h("tr", {},
+    h("td", {}, c.last_seen_at ? h("a", { href: link(c.id), text: c.name }) : h("strong", { text: c.name }),
+      c.notes ? h("div", { class: "sub", text: c.notes }) : null),
+    h("td", {}, badge(c.status)),
+    h("td", { class: c.server_guid ? "mono" : "sub", text: c.server_guid || "Linked by its first report" }),
+    h("td", { text: formatAge(ageOf(c.last_seen_at)) }),
+    h("td", {}, tokenList(c, act)),
+    h("td", { class: "row-actions" }, c.status === "active" ? [
+      h("button", { type: "button", class: "btn secondary small", text: "New token", "aria-label": `New token for ${c.name}`, onclick: () => act.newToken(c) }),
+      h("button", { type: "button", class: "btn secondary small", text: "Rename", "aria-label": `Rename ${c.name}`, onclick: () => act.rename(c) }),
+      h("button", { type: "button", class: "btn danger small", text: "Revoke", "aria-label": `Revoke ${c.name}`, onclick: () => act.revokeCache(c) }),
+    ] : null)));
+
+  return h("section", {},
+    h("a", { href: "#/", class: "back", text: "← All caches" }),
+    h("h1", { text: "Manage caches" }),
+    h("p", { class: "sub lede", text: "Each cache reports to its own secret URL. Register a cache to get its URL and declaration, deliver that with Jamf Pro, and revoke a URL if it leaks." }),
+    ui.error ? stateBlock("error", "That didn't work", ui.error) : null,
+    ui.issued ? issuedPanel(ui.issued, act.dismiss) : null,
+    form,
+    h("h2", { text: "Registered caches" }),
+    caches.length
+      ? h("div", { class: "table-wrap" },
+        h("table", { class: "data wide" },
+          h("thead", {}, h("tr", {}, ["Cache", "Status", "Server GUID", "Last report", "Tokens", ""].map((t) =>
+            h("th", { scope: "col", text: t })))),
+          h("tbody", {}, rows)))
+      : h("p", { class: "sub", text: "None yet." }));
 }

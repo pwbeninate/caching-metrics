@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { installFakeDom } from "./fake-dom.mjs";
 
 installFakeDom();
-const { overviewView, detailView } = await import("../../app/static/js/views.js");
+const { overviewView, detailView, registryView } = await import("../../app/static/js/views.js");
 
 const t = Array.from({ length: 60 }, (_, i) => 1794600000 + i * 300);
 const wave = (base, amp) => t.map((_, i) => base + Math.round(Math.sin(i / 6) * amp));
@@ -25,6 +25,7 @@ function seriesFixture({ traffic }) {
   };
 }
 const cache = {
+  cache: { id: 7, name: "Studio", status: "active" },
   server_guid: "G", hostname: "Locals-Mac-Studio", hardware: "Mac14,13", build_version: "265.40.2", status: "ok",
   age_seconds: 12, cache_used: 9e10, cache_free: 3e11, cache_limit: 0, registration_state: 1,
   received_at: "2026-11-13T20:00:00+00:00",
@@ -43,8 +44,8 @@ function assertClean(markup) {
 test("overview renders the caches, statuses and totals", () => {
   const data = {
     caches: [
-      { server_guid: "A", hostname: "alpha", hardware: "Mac1", status: "ok", age_seconds: 5, cache_used: 1e10, cache_free: 9e10, cache_limit: 0, connected_clients: 3, build_version: "1", spark: [1, 2, 3, 2] },
-      { server_guid: "B", hostname: "bravo", hardware: "Mac2", status: "stale", age_seconds: 7200, cache_used: 1.9e11, cache_free: 1e10, cache_limit: 2e11, connected_clients: 0, build_version: "1", spark: [] },
+      { id: 1, name: "alpha", server_guid: "A", hostname: "alpha", hardware: "Mac1", status: "ok", age_seconds: 5, cache_used: 1e10, cache_free: 9e10, cache_limit: 0, connected_clients: 3, build_version: "1", spark: [1, 2, 3, 2] },
+      { id: 2, name: "bravo", server_guid: "B", hostname: "bravo", hardware: "Mac2", status: "stale", age_seconds: 7200, cache_used: 1.9e11, cache_free: 1e10, cache_limit: 2e11, connected_clients: 0, build_version: "1", spark: [] },
     ],
     totals: { caches: 2, stale: 1, inactive: 0, cache_used: 2e11, cache_free: 1e11, connected_clients: 3, bytes_served_24h: null },
   };
@@ -53,13 +54,32 @@ test("overview renders the caches, statuses and totals", () => {
   assert.match(out, /1 of 2/);
   assert.match(out, /Not reporting/);
   assert.match(out, /No traffic/);
-  assert.match(out, /href="#\/cache\/A"/);
+  assert.match(out, /href="#\/cache\/1"/);
   assert.match(out, /role="meter"/);
 });
 
-test("overview empty state", () => {
+test("overview empty state points to the registry", () => {
   const out = html(overviewView({ caches: [], totals: { caches: 0 } }));
-  assert.match(out, /No caches have reported yet/);
+  assert.match(out, /No caches registered yet/);
+  assert.match(out, /href="#\/registry"/);
+});
+
+test("a registered cache that never reported is listed, not linked, and not counted healthy", () => {
+  const data = {
+    caches: [
+      { id: 1, name: "alpha", server_guid: "A", hostname: "alpha.local", hardware: "Mac1", status: "ok", age_seconds: 5, cache_used: 1e10, cache_free: 9e10, cache_limit: 0, connected_clients: 3, build_version: "1", spark: [1, 2] },
+      { id: 2, name: "new one", server_guid: null, status: "never", age_seconds: null, cache_used: null, cache_free: null, cache_limit: null, connected_clients: null, spark: [] },
+    ],
+    totals: { caches: 2, stale: 0, inactive: 0, never: 1, cache_used: 1e10, cache_free: 9e10, connected_clients: 3, bytes_served_24h: null },
+  };
+  const out = html(overviewView(data));
+  assertClean(out);
+  assert.match(out, /1 of 2/);
+  assert.match(out, /1 never reported/);
+  assert.match(out, /Never reported/);
+  assert.match(out, /Waiting for its first report/);
+  assert.ok(!out.includes('href="#/cache/2"'));
+  assert.match(out, /alpha\.local · Mac1/);          // the host, when it differs from the registry name
 });
 
 test("detail renders every chart with legends, paths and a table", () => {
@@ -110,7 +130,7 @@ test("a flat-zero series still gets an axis", () => {
 
 // ---- served-from split bar on the overview tile -------------------------------------
 const overviewData = (served, total) => ({
-  caches: [{ server_guid: "A", hostname: "alpha", hardware: "Mac1", status: "ok", age_seconds: 5, cache_used: 1e10, cache_free: 9e10,
+  caches: [{ id: 1, name: "alpha", server_guid: "A", hostname: "alpha", hardware: "Mac1", status: "ok", age_seconds: 5, cache_used: 1e10, cache_free: 9e10,
     cache_limit: 0, connected_clients: 3, build_version: "1", spark: [1, 2, 3] }],
   totals: { caches: 1, stale: 0, inactive: 0, cache_used: 1e10, cache_free: 9e10, connected_clients: 3,
     bytes_served_24h: total, served_24h: served },
@@ -176,4 +196,65 @@ test("all-zero traffic draws no bar and no NaN", () => {
   const out = html(overviewView(overviewData({ cache: 0, origin: 0, peers_parents: 0 }, 0)));
   assert.ok(!out.includes('class="segbar"'));
   assertClean(out);
+});
+
+// ---- registry ------------------------------------------------------------------------
+const registered = [
+  { id: 1, name: "Studio", notes: "office", server_guid: "G-1", status: "active", declaration_id: "D1", created_at: "2026-12-01T12:00:00+00:00",
+    last_seen_at: "2026-12-12T12:00:00+00:00",
+    tokens: [
+      { id: 1, created_at: "2026-12-01T12:00:00+00:00", last_used_at: "2026-12-10T12:00:00+00:00", revoked_at: "2026-12-11T12:00:00+00:00" },
+      { id: 2, created_at: "2026-12-10T12:00:00+00:00", last_used_at: "2026-12-12T12:00:00+00:00", revoked_at: null },
+    ] },
+  { id: 2, name: "<b>Garage</b>", notes: "", server_guid: null, status: "active", declaration_id: "D2", created_at: "2026-12-12T12:00:00+00:00",
+    last_seen_at: null, tokens: [{ id: 3, created_at: "2026-12-12T12:00:00+00:00", last_used_at: null, revoked_at: null }] },
+  { id: 3, name: "Old", notes: "", server_guid: "G-3", status: "revoked", declaration_id: "D3", created_at: "2026-01-01T12:00:00+00:00",
+    last_seen_at: "2026-06-01T12:00:00+00:00", tokens: [] },
+];
+const regUi = () => ({ draft: { name: "", notes: "" }, issued: null, error: null });
+const noop = { register() {}, newToken() {}, rename() {}, revokeToken() {}, revokeCache() {}, dismiss() {} };
+
+test("registry lists caches, tokens and actions, escaping names", () => {
+  const out = html(registryView(registered, regUi(), noop));
+  assertClean(out);
+  assert.ok(!out.includes("<b>Garage"), "names are text, not markup");
+  assert.match(out, /&lt;b&gt;Garage&lt;\/b&gt;/);
+  assert.match(out, /Linked by its first report/);
+  assert.match(out, /never used/);
+  assert.match(out, /revoked [A-Z][a-z]{2} \d{1,2}, \d\d:\d\d/);   // a date and time, in local time
+  assert.match(out, /href="#\/cache\/1"/);                      // reported: links to its page
+  assert.ok(!out.includes('href="#/cache/2"'));                 // not yet
+  // live tokens of active caches can be revoked; the revoked cache has no actions
+  assert.equal((out.match(/aria-label="Revoke token/g) || []).length, 2);
+  assert.equal((out.match(/>New token</g) || []).length, 2);
+  assert.match(out, /class="badge revoked"/);
+});
+
+test("a just-issued token shows its URL and declaration once, with copy buttons", () => {
+  const ui = regUi();
+  const url = "https://metrics.example.com/ingest/" + "a".repeat(64);
+  ui.issued = {
+    cache: registered[0], token: registered[0].tokens[1], target_url: url,
+    declaration: { Type: "com.apple.configuration.content-cache.settings", Identifier: "D1", ServerToken: "S",
+      Payload: { ManagementStatusTarget: url, ManagementReportingInterval: 300 } },
+  };
+  const out = html(registryView(registered, ui, noop));
+  assertClean(out);
+  assert.match(out, /won&#39;t be shown again|won't be shown again/);
+  assert.equal((out.match(new RegExp(url, "g")) || []).length, 2);   // the URL, and inside the declaration
+  assert.match(out, /&quot;ManagementReportingInterval&quot;: 300|"ManagementReportingInterval": 300/);
+  assert.match(out, />Copy URL</);
+  assert.match(out, />Copy declaration</);
+  assert.ok(!out.includes("revoke its older one"), "the older token is already revoked");
+});
+
+test("registry shows an error and keeps the draft", () => {
+  const ui = regUi();
+  ui.error = "String should have at most 100 characters";
+  ui.draft.name = "half typed";
+  const out = html(registryView([], ui, noop));
+  assert.match(out, /role="alert"/);
+  assert.match(out, /at most 100 characters/);
+  assert.match(out, /value="half typed"/);
+  assert.match(out, /None yet/);
 });

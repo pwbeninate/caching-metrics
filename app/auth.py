@@ -164,15 +164,18 @@ def require_same_origin(request: Request) -> None:
 
 # ---- Middleware --------------------------------------------------------------------
 
-# (method, path) pairs anyone may call, and path prefixes open to every method.
+# (method, path) pairs anyone may call, and path prefixes open to every method. The ingest routes
+# check their own credential (the token in the path, the upload key), or are off (open /metrics).
 PUBLIC_ROUTES = {("GET", "/healthz"), ("HEAD", "/healthz"),
                  ("PUT", "/metrics"), ("POST", "/metrics"), ("POST", "/upload")}
 PUBLIC_PREFIXES = ("/auth/",)
+INGEST_PREFIX, INGEST_METHODS = "/ingest/", ("PUT", "POST")
 PAGE_PREFIXES = ("/dashboard", "/docs", "/redoc")   # browsers get sent to sign in; the rest get 401
 
 
 def is_public(method: str, path: str) -> bool:
-    return (method, path) in PUBLIC_ROUTES or path.startswith(PUBLIC_PREFIXES)
+    return ((method, path) in PUBLIC_ROUTES or path.startswith(PUBLIC_PREFIXES)
+            or (method in INGEST_METHODS and path.startswith(INGEST_PREFIX)))
 
 
 async def gate(request: Request, call_next):

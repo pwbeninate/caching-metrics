@@ -15,7 +15,7 @@ from fastapi.testclient import TestClient
 from psycopg.conninfo import conninfo_to_dict
 
 DEFAULT_TEST_URL = "postgresql://postgres:test@127.0.0.1:55432/caching_test"
-TABLES = ("metrics_peers", "metrics_parents", "metrics_reports", "uploads")
+TABLES = ("metrics_peers", "metrics_parents", "metrics_reports", "uploads", "cache_tokens", "caches")
 
 
 @pytest.fixture(scope="session")

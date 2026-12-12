@@ -6,6 +6,11 @@ Each stored report is replayed from its original JSON through the same insert co
 uses, so columns, peers and parents come out as if the report had just arrived. received_at is
 kept. Only id, received_at and raw_json are read, so any schema this service ever wrote works.
 Migrations are applied first. Refuses to add to a database that already has reports unless --append.
+
+Each serverGUID in the import becomes a registered cache, named after the first hostname it sent, with no
+token. Import before registering those caches yourself: then issue each one a token (Manage caches →
+New token). A cache registered first would refuse their reports, as its serverGUID would already be
+taken.
 """
 import argparse
 import json

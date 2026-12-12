@@ -1,0 +1,105 @@
+"""Admin API for the cache registry: register caches, rename and revoke them, issue and revoke tokens.
+
+Every route needs a signed-in user (the sign-in gate covers /api/*), and every change must come from
+this site (same-origin check against cross-site request forgery).
+
+A token is returned once, in the response that issues it, as the cache's ingest URL and a ready-to-use
+content-cache settings declaration. The server keeps only its hash.
+"""
+import os
+import uuid
+from typing import Any, Dict, Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict, Field
+
+from . import auth, db
+
+REPORTING_INTERVAL = 300   # seconds between reports; the 24 h chart uses 5-minute buckets
+DECLARATION_TYPE = "com.apple.configuration.content-cache.settings"
+
+router = APIRouter(prefix="/api/registry")
+changes = [Depends(auth.require_same_origin)]
+
+
+class CacheIn(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+    name: str = Field(min_length=1, max_length=100)
+    notes: str = Field("", max_length=1000)
+
+
+class CachePatch(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+    name: Optional[str] = Field(None, min_length=1, max_length=100)
+    notes: Optional[str] = Field(None, max_length=1000)
+
+
+def public_base(request: Request) -> str:
+    """Where caches reach this server: PUBLIC_BASE_URL (or a preview's branch URL), else this request's host."""
+    try:
+        s = auth.settings()
+    except auth.ConfigError:
+        s = None
+    if s is not None and s.base_url:
+        return s.base_url
+    return (os.environ.get("PUBLIC_BASE_URL") or "").rstrip("/") or f"{request.url.scheme}://{request.url.netloc}"
+
+
+def declaration(cache: Dict[str, Any], target: str) -> Dict[str, Any]:
+    """The cache's content-cache settings declaration. The Identifier stays the same for a cache, so a
+    redeployed declaration replaces the old one; the ServerToken changes with each issue."""
+    return {
+        "Type": DECLARATION_TYPE,
+        "Identifier": cache["declaration_id"],
+        "ServerToken": str(uuid.uuid4()).upper(),
+        "Payload": {"ManagementStatusTarget": target, "ManagementReportingInterval": REPORTING_INTERVAL},
+    }
+
+
+def _issued(request: Request, cache: Dict[str, Any], token_row: Dict[str, Any], token: str, status: int):
+    target = f"{public_base(request)}/ingest/{token}"
+    body = {"cache": cache, "token": token_row, "target_url": target, "declaration": declaration(cache, target)}
+    return JSONResponse(body, status_code=status, headers={"Cache-Control": "no-store"})
+
+
+def _found(cache: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    if cache is None:
+        raise HTTPException(404, "Not found")
+    return cache
+
+
+@router.get("")
+def list_caches():
+    return db.list_registry()
+
+
+@router.post("", status_code=201, dependencies=changes)
+def register(body: CacheIn, request: Request):
+    cache, token_row, token = db.create_cache(body.name, body.notes)
+    return _issued(request, cache, token_row, token, 201)
+
+
+@router.patch("/{cache_id}", dependencies=changes)
+def update(cache_id: int, body: CachePatch):
+    return _found(db.update_cache(cache_id, body.name, body.notes))
+
+
+@router.post("/{cache_id}/revoke", dependencies=changes)
+def revoke(cache_id: int):
+    return _found(db.revoke_cache(cache_id))
+
+
+@router.post("/{cache_id}/tokens", status_code=201, dependencies=changes)
+def new_token(cache_id: int, request: Request):
+    issued = db.issue_token(cache_id)
+    if issued is None:
+        if db.get_registered(cache_id) is None:
+            raise HTTPException(404, "Not found")
+        raise HTTPException(409, "This cache is revoked")
+    return _issued(request, *issued, 201)
+
+
+@router.post("/{cache_id}/tokens/{token_id}/revoke", dependencies=changes)
+def revoke_token(cache_id: int, token_id: int):
+    return _found(db.revoke_token(cache_id, token_id))

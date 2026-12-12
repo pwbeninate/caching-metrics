@@ -1,13 +1,25 @@
+"""Ingest endpoints, the stored-data endpoints and the dashboard.
+
+Caches report to PUT/POST /ingest/<token>, one secret token per registered cache (see app/registry.py).
+The older routes are off unless configured:
+
+  CACHING_OPEN_INGEST=1  PUT/POST /metrics accept reports from anyone, for local development. Ignored on
+                         Vercel. A report there goes to the registered cache with its serverGUID, which
+                         is registered if it isn't yet.
+  UPLOAD_API_KEY         turns on POST /upload (MDM responses) for callers that send
+                         "Authorization: Bearer <key>".
+"""
+import hmac
 import json
 import logging
 import os
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import api, auth, db
+from . import api, auth, db, registry
 from .metrics_models import CacheServerMetricsReport
 from .models import ContentCachingInformationResponse
 
@@ -16,6 +28,12 @@ MAX_BODY_BYTES = 1_000_000
 app = FastAPI(title="Content Caching Metrics")
 log = logging.getLogger("uvicorn.error")
 app.include_router(api.router)
+app.include_router(registry.router)
+
+
+def _logged_path(path: str) -> str:
+    """The request path for logs, with an ingest token blanked out."""
+    return "/ingest/<token>" if path.startswith("/ingest/") else path
 
 
 @app.exception_handler(RequestValidationError)
@@ -24,7 +42,7 @@ async def log_validation_error(request: Request, exc: RequestValidationError):
     body = (await request.body())[:2000].decode("utf-8", "replace")
     problems = [f"{'.'.join(str(x) for x in e['loc'])}: {e['msg']} ({e['type']})" for e in exc.errors()]
     log.warning("422 %s %s content-type=%s\n  errors: %s\n  body[:2000]: %s",
-                request.method, request.url.path, request.headers.get("content-type"),
+                request.method, _logged_path(request.url.path), request.headers.get("content-type"),
                 "; ".join(problems), body)
     # Don't echo the input back; the log has the detail.
     detail = [{k: v for k, v in e.items() if k not in ("input", "ctx", "url")} for e in exc.errors()]
@@ -39,11 +57,48 @@ async def limit_body_size(request: Request, call_next):
     return await call_next(request)
 
 
-# Sign-in: every route below needs a session except those auth.PUBLIC_ROUTES lists.
+# Sign-in: every route below needs a session except those auth.is_public() lets through.
 auth.install(app)
 
 
-@app.post("/upload", status_code=201)
+# These dependencies run before the body is validated, so a request to a closed route gets its 404
+# (or 401) without being parsed and logged as a 422.
+
+def _open_ingest() -> None:
+    if os.environ.get("CACHING_OPEN_INGEST", "").lower() not in ("1", "true", "yes") or os.environ.get("VERCEL"):
+        raise HTTPException(404, "Not found")
+
+
+def _upload_key(request: Request) -> None:
+    key = os.environ.get("UPLOAD_API_KEY") or ""
+    if not key:
+        raise HTTPException(404, "Not found")
+    scheme, _, given = (request.headers.get("authorization") or "").partition(" ")
+    if scheme.lower() != "bearer" or not hmac.compare_digest(given.strip().encode(), key.encode()):
+        raise HTTPException(401, "Bearer key required", headers={"WWW-Authenticate": "Bearer"})
+
+
+def _token_shape(token: str) -> None:
+    if not db.TOKEN_RE.fullmatch(token):
+        raise HTTPException(404, "Not found")
+
+
+# Apple's declaration docs say the cache sends an HTTP PUT; the OpenAPI spec says POST. Accept both.
+@app.api_route("/ingest/{token}", methods=["PUT", "POST"], status_code=202, dependencies=[Depends(_token_shape)])
+def ingest(token: str, body: CacheServerMetricsReport):
+    payload = body.model_dump(mode="json", exclude_none=True)
+    try:
+        stored = db.ingest(token, payload)
+    except db.UnknownToken:
+        log.warning("ingest refused: unknown or revoked token")
+        raise HTTPException(404, "Not found")
+    except db.GuidMismatch as e:
+        log.warning("ingest refused for cache %s: report from serverGUID %s, but %s", e.cache_id, e.got, e.reason)
+        raise HTTPException(409, "This token belongs to a different cache")
+    return JSONResponse(stored, status_code=202)
+
+
+@app.post("/upload", status_code=201, dependencies=[Depends(_upload_key)])
 def upload(body: ContentCachingInformationResponse):
     # mode="json" renders datetimes as ISO 8601 strings so they can be stored as JSON.
     payload = body.model_dump(mode="json", exclude_none=True)
@@ -68,15 +123,8 @@ def _store_metrics(body: CacheServerMetricsReport):
     return JSONResponse(db.insert_metrics(payload), status_code=202)
 
 
-# Apple's declaration docs say the cache sends an HTTP PUT; the OpenAPI spec says POST.
-# Accept both on /metrics.
-@app.post("/metrics", status_code=202)
-def metrics_post(body: CacheServerMetricsReport):
-    return _store_metrics(body)
-
-
-@app.put("/metrics", status_code=202)
-def metrics_put(body: CacheServerMetricsReport):
+@app.api_route("/metrics", methods=["PUT", "POST"], status_code=202, dependencies=[Depends(_open_ingest)])
+def metrics_open_ingest(body: CacheServerMetricsReport):
     return _store_metrics(body)
 
 

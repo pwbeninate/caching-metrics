@@ -4,6 +4,33 @@ import pathlib
 import pytest
 
 SAMPLE = json.loads((pathlib.Path(__file__).parent.parent / "samples/sample.json").read_text())
+METRICS = json.loads((pathlib.Path(__file__).parent.parent / "samples/metrics_report.json").read_text())
+KEY = "k" * 40
+
+
+@pytest.fixture()
+def client(client, monkeypatch):
+    """Both older ingest routes on: open /metrics, and /upload with a bearer key."""
+    monkeypatch.setenv("CACHING_OPEN_INGEST", "1")
+    monkeypatch.setenv("UPLOAD_API_KEY", KEY)
+    client.headers["authorization"] = f"Bearer {KEY}"
+    return client
+
+
+def test_upload_needs_the_key(client, monkeypatch):
+    assert client.post("/upload", json=SAMPLE, headers={"authorization": "Bearer wrong"}).status_code == 401
+    assert client.post("/upload", json=SAMPLE, headers={"authorization": ""}).status_code == 401
+    monkeypatch.delenv("UPLOAD_API_KEY")
+    assert client.post("/upload", json=SAMPLE).status_code == 404          # off without a key
+
+
+def test_open_ingest_is_off_by_default_and_on_vercel(client, monkeypatch):
+    monkeypatch.setenv("VERCEL", "1")
+    assert client.put("/metrics", json=METRICS).status_code == 404
+    monkeypatch.delenv("VERCEL")
+    monkeypatch.delenv("CACHING_OPEN_INGEST")
+    assert client.put("/metrics", json=METRICS).status_code == 404
+    assert client.post("/metrics", json={"not": "a report"}).status_code == 404   # refused before parsing
 
 
 def test_valid_upload_roundtrip(client):
@@ -42,9 +69,6 @@ def test_unknown_key_accepted(client):
 
 def test_not_found(client):
     assert client.get("/uploads/999").status_code == 404
-
-
-METRICS = json.loads((pathlib.Path(__file__).parent.parent / "samples/metrics_report.json").read_text())
 
 
 @pytest.mark.parametrize("method", ["post", "put"])

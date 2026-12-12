@@ -20,6 +20,12 @@ def add(db, guid, minutes_ago, **fields):
     db.insert_metrics(report, received_at=t.isoformat())
 
 
+def cid(db, guid):
+    """The registry id of the cache with this serverGUID (registered by its first report)."""
+    with db.transaction() as conn:
+        return conn.execute("SELECT id FROM caches WHERE server_guid = %s", (guid,)).fetchone()["id"]
+
+
 def test_empty_fleet(env):
     client, _ = env
     body = client.get("/api/caches").json()
@@ -69,12 +75,13 @@ def test_bytes_served_sums_sources_in_last_24h(env):
 def test_cache_detail(env):
     client, db = env
     add(db, G1, 2)
-    body = client.get(f"/api/caches/{G1}").json()
+    body = client.get(f"/api/caches/{cid(db, G1)}").json()
     assert body["server_guid"] == G1
     assert body["peers"][0]["address"] == "192.168.1.240"
     assert body["payload"]["hostname"] == "host-11"
     assert body["status"] == "ok"
-    assert client.get("/api/caches/unknown").status_code == 404
+    assert body["cache"] == {"id": cid(db, G1), "name": "host-11", "status": "active"}
+    assert client.get("/api/caches/999").status_code == 404
 
 
 def test_series_range_and_bucketing(env):
@@ -82,12 +89,12 @@ def test_series_range_and_bucketing(env):
     for m in (1, 4, 7):          # separate buckets at both 60 s and 120 s
         add(db, G1, m, cacheUsed=100 * m)
     add(db, G1, 180, cacheUsed=7)  # three hours ago
-    s = client.get(f"/api/caches/{G1}/series?range=1h").json()
+    s = client.get(f"/api/caches/{cid(db, G1)}/series?range=1h").json()
     assert s["bucket_seconds"] == 60 and s["range"] == "1h"
     assert len(s["t"]) == 3                           # the 3 h old report is outside 1h
     assert s["series"]["cache_used"] == [700, 400, 100]            # oldest first
-    assert len(client.get(f"/api/caches/{G1}/series?range=6h").json()["t"]) == 4
-    assert len(client.get(f"/api/caches/{G1}/series?range=all").json()["t"]) == 4
+    assert len(client.get(f"/api/caches/{cid(db, G1)}/series?range=6h").json()["t"]) == 4
+    assert len(client.get(f"/api/caches/{cid(db, G1)}/series?range=all").json()["t"]) == 4
 
 
 def test_gauges_average_and_counters_sum_within_a_bucket(env):
@@ -96,7 +103,7 @@ def test_gauges_average_and_counters_sum_within_a_bucket(env):
     for i, (used, b) in enumerate([(100, 10), (300, 20)]):   # same 5 minute bucket
         r = dict(METRICS, serverGUID=G1, cacheUsed=used, bytesFromCacheToClient=b)
         db.insert_metrics(r, received_at=(base + timedelta(seconds=i)).isoformat())
-    s = client.get(f"/api/caches/{G1}/series?range=24h").json()
+    s = client.get(f"/api/caches/{cid(db, G1)}/series?range=24h").json()
     idx = [i for i, v in enumerate(s["series"]["bytes_from_cache_to_client"]) if v == 30]
     assert len(idx) == 1
     assert s["series"]["cache_used"][idx[0]] == 200      # average
@@ -106,25 +113,24 @@ def test_counters_absent_are_null_not_zero(env):
     client, db = env
     r = {k: v for k, v in METRICS.items() if not k.startswith(("bytes", "requests", "replies"))}
     db.insert_metrics(dict(r, serverGUID=G1))
-    s = client.get(f"/api/caches/{G1}/series").json()
+    s = client.get(f"/api/caches/{cid(db, G1)}/series").json()
     assert s["series"]["bytes_from_cache_to_client"] == [None]
     assert s["available"]["bytes_from_cache_to_client"] is False
     assert s["available"]["cache_used"] is True
 
 
-def test_series_rejects_bad_range_and_unknown_guid(env):
+def test_series_rejects_bad_range_and_unknown_cache(env):
     client, db = env
     add(db, G1, 1)
-    assert client.get(f"/api/caches/{G1}/series?range=1y").status_code == 422
-    assert client.get("/api/caches/nope/series").status_code == 404
+    assert client.get(f"/api/caches/{cid(db, G1)}/series?range=1y").status_code == 422
+    assert client.get("/api/caches/999/series").status_code == 404
 
 
-def test_guid_is_bound_not_interpolated(env):
+def test_cache_id_must_be_an_integer(env):
     client, db = env
     add(db, G1, 1)
-    evil = "x' OR '1'='1"
-    assert client.get("/api/caches/" + evil).status_code == 404
-    assert client.get("/api/caches/" + evil + "/series").status_code == 404
+    for path in ("/api/caches/x' OR '1'='1", "/api/caches/x' OR '1'='1/series", f"/api/caches/{G1}"):
+        assert client.get(path).status_code == 422
     assert client.get("/api/caches").json()["totals"]["caches"] == 1   # table still intact
 
 

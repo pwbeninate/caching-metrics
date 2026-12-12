@@ -105,12 +105,26 @@ def test_pages_send_the_browser_to_sign_in(env, path):
     assert r.headers["location"] == "/auth/login?next=" + quote(path, safe="")
 
 
-def test_ingest_and_health_stay_open(env):
+def test_ingest_and_health_stay_open(env, db, monkeypatch):
     client, _ = env
     assert client.get("/healthz").json() == {"ok": True}
+    _, _, token = db.create_cache("alpha")
+    assert client.put(f"/ingest/{token}", json=METRICS).status_code == 202      # the token is the credential
+    assert client.post(f"/ingest/{token}", json=METRICS).status_code == 202
+    assert client.put("/ingest/" + "0" * 64, json=METRICS).status_code == 404   # not 401: no session needed
+    monkeypatch.setenv("CACHING_OPEN_INGEST", "1")
+    monkeypatch.setenv("UPLOAD_API_KEY", "k" * 40)
     assert client.put("/metrics", json=METRICS).status_code == 202
-    assert client.post("/metrics", json=METRICS).status_code == 202
-    assert client.post("/upload", json=UPLOAD).status_code == 201
+    assert client.post("/upload", json=UPLOAD, headers={"authorization": "Bearer " + "k" * 40}).status_code == 201
+
+
+def test_only_ingest_writes_are_open_under_ingest(env, db):
+    client, _ = env
+    _, _, token = db.create_cache("alpha")
+    assert client.get(f"/ingest/{token}").status_code == 401
+    assert client.delete(f"/ingest/{token}").status_code == 401
+    assert client.get("/api/registry").status_code == 401
+    assert client.post("/api/registry", json={"name": "x"}, headers={"origin": BASE}).status_code == 401
 
 
 def test_writes_to_read_paths_are_not_open(env):
@@ -308,14 +322,15 @@ def test_logout_needs_same_origin_and_clears_the_session(env):
 # ---- Configuration ----------------------------------------------------------------------
 
 
-def test_misconfigured_sign_in_fails_closed_but_ingest_keeps_working(env, monkeypatch):
+def test_misconfigured_sign_in_fails_closed_but_ingest_keeps_working(env, db, monkeypatch):
     client, _ = env
+    _, _, token = db.create_cache("alpha")
     monkeypatch.delenv("OIDC_CLIENT_SECRET")
     r = client.get("/api/caches")
     assert r.status_code == 500 and "isn't configured" in r.json()["detail"]
     assert client.get("/dashboard/", follow_redirects=False).status_code == 500
     assert client.get("/auth/login", follow_redirects=False).status_code == 500
-    assert client.put("/metrics", json=METRICS).status_code == 202
+    assert client.put(f"/ingest/{token}", json=METRICS).status_code == 202
     assert client.get("/healthz").status_code == 200
 
 
