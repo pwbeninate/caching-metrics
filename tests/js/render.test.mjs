@@ -246,6 +246,21 @@ test("a just-issued token shows its URL and declaration once, with copy buttons"
   assert.match(out, />Copy URL</);
   assert.match(out, />Copy declaration</);
   assert.ok(!out.includes("revoke its older one"), "the older token is already revoked");
+  assert.ok(!out.includes('class="warning"'), "no warning unless the server sends one");
+});
+
+test("a just-issued token shows the server's warning when caches can't reach its URL", () => {
+  const ui = regUi();
+  const url = "https://caching-metrics-git-x-team.vercel.app/ingest/" + "a".repeat(64);
+  ui.issued = {
+    cache: registered[0], token: registered[0].tokens[1], target_url: url,
+    warning: "This preview URL is behind Vercel Authentication, so caches will get 401.",
+    declaration: { Type: "com.apple.configuration.content-cache.settings", Identifier: "D1", ServerToken: "S",
+      Payload: { ManagementStatusTarget: url, ManagementReportingInterval: 300 } },
+  };
+  const out = html(registryView(registered, ui, noop));
+  assertClean(out);
+  assert.match(out, /class="warning" role="alert"[^>]*>This preview URL is behind Vercel Authentication/);
 });
 
 test("registry shows an error and keeps the draft", () => {

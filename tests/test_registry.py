@@ -4,6 +4,7 @@ import json
 import logging
 import pathlib
 import re
+from urllib.parse import urlsplit
 
 import psycopg
 import pytest
@@ -21,7 +22,7 @@ def register(client, name="Studio", **extra):
 
 
 def token_of(issued):
-    return issued["target_url"].rsplit("/", 1)[1]
+    return urlsplit(issued["target_url"]).path.rsplit("/", 1)[1]
 
 
 def report(guid=G1, **fields):
@@ -55,6 +56,54 @@ def test_register_returns_the_url_and_declaration_once(client, database_url):
 def test_target_url_uses_public_base_url(client, monkeypatch):
     monkeypatch.setenv("PUBLIC_BASE_URL", "https://metrics.example.com/")
     assert register(client)["target_url"].startswith("https://metrics.example.com/ingest/")
+
+
+# A preview's *.vercel.app URL is behind Vercel Deployment Protection, which a cache can't sign in to.
+PREVIEW = "https://caching-metrics-git-x-team.vercel.app"
+
+
+def preview(monkeypatch, base=PREVIEW, env="preview", secret=None):
+    monkeypatch.setenv("PUBLIC_BASE_URL", base)
+    if env:
+        monkeypatch.setenv("VERCEL_ENV", env)
+    else:
+        monkeypatch.delenv("VERCEL_ENV", raising=False)
+    if secret:
+        monkeypatch.setenv("VERCEL_AUTOMATION_BYPASS_SECRET", secret)
+    else:
+        monkeypatch.delenv("VERCEL_AUTOMATION_BYPASS_SECRET", raising=False)
+
+
+def test_preview_url_carries_the_protection_bypass_secret(client, monkeypatch):
+    preview(monkeypatch, secret="s3cret")
+    body = register(client)
+    assert re.fullmatch(PREVIEW + r"/ingest/[0-9a-f]{64}\?x-vercel-protection-bypass=s3cret", body["target_url"])
+    assert body["declaration"]["Payload"]["ManagementStatusTarget"] == body["target_url"]
+    assert "warning" not in body
+    # a new token's URL carries it too
+    issued = client.post(f"/api/registry/{body['cache']['id']}/tokens", headers=ORIGIN).json()
+    assert issued["target_url"].endswith("?x-vercel-protection-bypass=s3cret")
+
+
+def test_bypass_secret_is_percent_encoded(client, monkeypatch):
+    preview(monkeypatch, secret="a&b=c d/e")
+    assert register(client)["target_url"].endswith("?x-vercel-protection-bypass=a%26b%3Dc%20d%2Fe")
+
+
+def test_preview_without_a_bypass_secret_warns(client, monkeypatch):
+    preview(monkeypatch)
+    body = register(client)
+    assert urlsplit(body["target_url"]).query == ""
+    assert "Vercel Authentication" in body["warning"] and "401" in body["warning"]
+
+
+@pytest.mark.parametrize("base,env", [("https://metrics-dev.example.com", "preview"),   # custom domains aren't protected
+                                      (PREVIEW, "production"), (PREVIEW, None)])
+def test_bypass_secret_only_goes_on_protected_preview_urls(client, monkeypatch, base, env):
+    preview(monkeypatch, base=base, env=env, secret="s3cret")
+    body = register(client)
+    assert body["target_url"].startswith(base + "/ingest/") and "s3cret" not in json.dumps(body)
+    assert "warning" not in body
 
 
 @pytest.mark.parametrize("body", [{"name": ""}, {"name": "   "}, {"name": "x" * 101}, {"name": "a", "notes": "n" * 1001},
@@ -101,6 +150,11 @@ def test_first_report_binds_the_guid_and_shows_on_the_overview(client):
 
 def test_post_works_too(client):
     assert client.post(f"/ingest/{token_of(register(client))}", json=report()).status_code == 202
+
+
+def test_ingest_ignores_the_bypass_query_parameter(client):
+    url = f"/ingest/{token_of(register(client))}?x-vercel-protection-bypass=abc"
+    assert client.put(url, json=report()).status_code == 202
 
 
 def test_a_report_from_another_guid_is_refused(client, caplog):

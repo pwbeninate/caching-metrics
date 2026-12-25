@@ -5,10 +5,17 @@ this site (same-origin check against cross-site request forgery).
 
 A token is returned once, in the response that issues it, as the cache's ingest URL and a ready-to-use
 content-cache settings declaration. The server keeps only its hash.
+
+On a Vercel preview whose ingest URL is a *.vercel.app host, Vercel Deployment Protection answers before
+the app does, and a cache can't sign in to Vercel. There the URL carries the project's Protection Bypass
+for Automation secret (VERCEL_AUTOMATION_BYPASS_SECRET) as ?x-vercel-protection-bypass=, the form for
+clients that can't send headers. Production uses a custom domain, which that protection doesn't cover,
+so its URLs never carry the secret.
 """
 import os
 import uuid
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Tuple
+from urllib.parse import quote, urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
@@ -18,6 +25,10 @@ from . import auth, db
 
 REPORTING_INTERVAL = 300   # seconds between reports; the 24 h chart uses 5-minute buckets
 DECLARATION_TYPE = "com.apple.configuration.content-cache.settings"
+BYPASS_PARAM = "x-vercel-protection-bypass"
+NO_BYPASS_WARNING = ("This preview URL is behind Vercel Authentication, so caches will get 401. Add a Protection "
+                     "Bypass for Automation secret in the project's Deployment Protection settings, redeploy, "
+                     "then issue a new token.")
 
 router = APIRouter(prefix="/api/registry")
 changes = [Depends(auth.require_same_origin)]
@@ -36,7 +47,7 @@ class CachePatch(BaseModel):
 
 
 def public_base(request: Request) -> str:
-    """Where caches reach this server: PUBLIC_BASE_URL (or a preview's branch URL), else this request's host."""
+    """This server's public origin: PUBLIC_BASE_URL (or a preview's branch URL), else this request's host."""
     try:
         s = auth.settings()
     except auth.ConfigError:
@@ -44,6 +55,20 @@ def public_base(request: Request) -> str:
     if s is not None and s.base_url:
         return s.base_url
     return (os.environ.get("PUBLIC_BASE_URL") or "").rstrip("/") or f"{request.url.scheme}://{request.url.netloc}"
+
+
+def ingest_target(request: Request, token: str) -> Tuple[str, Optional[str]]:
+    """The URL a cache reports to with this token, and a warning when no cache could reach it."""
+    base = public_base(request)
+    target = f"{base}/ingest/{token}"
+    protected = (os.environ.get("VERCEL_ENV") == "preview"
+                 and (urlsplit(base).hostname or "").endswith(".vercel.app"))
+    if not protected:
+        return target, None
+    secret = os.environ.get("VERCEL_AUTOMATION_BYPASS_SECRET") or ""
+    if not secret:
+        return target, NO_BYPASS_WARNING
+    return f"{target}?{BYPASS_PARAM}={quote(secret, safe='')}", None
 
 
 def declaration(cache: Dict[str, Any], target: str) -> Dict[str, Any]:
@@ -58,8 +83,10 @@ def declaration(cache: Dict[str, Any], target: str) -> Dict[str, Any]:
 
 
 def _issued(request: Request, cache: Dict[str, Any], token_row: Dict[str, Any], token: str, status: int):
-    target = f"{public_base(request)}/ingest/{token}"
+    target, warning = ingest_target(request, token)
     body = {"cache": cache, "token": token_row, "target_url": target, "declaration": declaration(cache, target)}
+    if warning:
+        body["warning"] = warning
     return JSONResponse(body, status_code=status, headers={"Cache-Control": "no-store"})
 
 

@@ -305,6 +305,7 @@ function issuedPanel(issued, onDone) {
     h("h2", { id: "issued-title", text: "Copy this now. It won't be shown again." }),
     h("p", { text: `${issued.cache.name} reports to this URL. Deliver the declaration to that Mac with Jamf Pro; its first report links the cache to this entry.` }),
     others ? h("p", { class: "sub", text: "Once the cache has reported through this new token, revoke its older one." }) : null,
+    issued.warning ? h("p", { class: "warning", role: "alert", text: issued.warning }) : null,
     h("h3", { text: "Ingest URL" }),
     h("pre", { class: "secret", text: issued.target_url }),
     copyButton("Copy URL", issued.target_url),

@@ -293,6 +293,20 @@ shows a "last used" time, then **Revoke** the old token. Both work in between.
 **Existing data:** `scripts/import_sqlite.py` and the `0002` migration register a cache for each `serverGUID`
 they find, with no token. Issue those caches a token instead of registering them again.
 
+**Testing on a Vercel preview:** Vercel Deployment Protection (Standard Protection) covers the project's
+`*.vercel.app` URLs, including a preview's branch URL, and answers before the app does. A cache can't sign in
+to Vercel, so a plain preview URL gets `401` (and the dashboard warns you when it issues one). To let caches
+through:
+
+1. In the Vercel project, open **Settings → Deployment Protection → Protection Bypass for Automation** and
+   add a secret. Vercel gives it to deployments as `VERCEL_AUTOMATION_BYPASS_SECRET`.
+2. Redeploy the preview, then issue the token. Its URL ends in `?x-vercel-protection-bypass=<secret>`, the
+   form Vercel accepts from clients that can't send headers.
+
+That secret opens every protected deployment of the project to whoever has it, so keep preview declarations
+as private as the token. (Dashboard pages still need Entra sign-in.) Production reports to its custom domain,
+which Standard Protection doesn't cover, so production URLs never carry the secret.
+
 **Self-hosted over HTTPS with your own CA:** the declaration also needs `ManagementSecurityConfig` (see
 "Certificate pinning"). `declarations/content-cache.settings.json` is an example to start from.
 
