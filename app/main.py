@@ -8,6 +8,9 @@ The older routes are off unless configured:
                          is registered if it isn't yet.
   UPLOAD_API_KEY         turns on POST /upload (MDM responses) for callers that send
                          "Authorization: Bearer <key>".
+
+Scheduled jobs are under /internal/jobs (app/jobs.py). /docs, /redoc and /openapi.json are off in Vercel
+production.
 """
 import hmac
 import json
@@ -19,16 +22,20 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import api, auth, db, registry
+from . import api, auth, db, jobs, logs, registry, security
 from .metrics_models import CacheServerMetricsReport
 from .models import ContentCachingInformationResponse
 
 MAX_BODY_BYTES = 1_000_000
 
-app = FastAPI(title="Content Caching Metrics")
-log = logging.getLogger("uvicorn.error")
+logs.setup()
+_production = os.environ.get("VERCEL_ENV") == "production"
+app = FastAPI(title="Content Caching Metrics", **({"docs_url": None, "redoc_url": None, "openapi_url": None}
+                                                    if _production else {}))
+log = logging.getLogger(logs.APP_LOGGER)
 app.include_router(api.router)
 app.include_router(registry.router)
+app.include_router(jobs.router)
 
 
 def _logged_path(path: str) -> str:
@@ -59,6 +66,9 @@ async def limit_body_size(request: Request, call_next):
 
 # Sign-in: every route below needs a session except those auth.is_public() lets through.
 auth.install(app)
+# Added last, so they run first: every response gets the headers, every log line a request id.
+app.middleware("http")(security.security_headers)
+app.middleware("http")(logs.request_ids)
 
 
 # These dependencies run before the body is validated, so a request to a closed route gets its 404

@@ -118,6 +118,17 @@ def test_ingest_and_health_stay_open(env, db, monkeypatch):
     assert client.post("/upload", json=UPLOAD, headers={"authorization": "Bearer " + "k" * 40}).status_code == 201
 
 
+def test_scheduled_jobs_need_cron_secret_not_a_session(env, monkeypatch):
+    from app import jobs
+    client, _ = env
+    monkeypatch.setenv("CRON_SECRET", "c" * 32)
+    for path in jobs.JOB_PATHS:
+        assert client.post(path, headers={"authorization": "Bearer " + "c" * 32}).status_code == 200
+        assert client.post(path).status_code == 401                 # from the job, not the sign-in gate
+        assert client.get(path).status_code == 401                  # only POST is open
+        assert client.post(path).json() == {"detail": "Unauthorized"}
+
+
 def test_only_ingest_writes_are_open_under_ingest(env, db):
     client, _ = env
     _, _, token = db.create_cache("alpha")

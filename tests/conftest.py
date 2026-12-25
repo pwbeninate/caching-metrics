@@ -35,6 +35,12 @@ def database_url():
     return url
 
 
+@pytest.fixture(autouse=True)
+def plain_logs(monkeypatch):
+    """Plain log lines, which caplog sees, even in tests that set VERCEL (tests/test_web.py turns JSON on)."""
+    monkeypatch.setenv("LOG_FORMAT", "text")
+
+
 @pytest.fixture()
 def db(database_url, monkeypatch):
     """The app.db module, pointed at an empty test database."""

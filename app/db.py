@@ -589,3 +589,19 @@ def series_for(cache_id: int, range_key: str) -> Optional[Dict[str, Any]]:
         # lets the UI tell "no traffic recorded" (all null) from a real zero
         "available": {f: any(v is not None for v in series[f]) for f in fields},
     }
+
+
+# ---- Retention -------------------------------------------------------------------
+
+
+def apply_retention(payload_days: int, delete_days: int) -> Dict[str, int]:
+    """Clear the original JSON of reports older than payload_days and delete reports and MDM uploads
+    older than delete_days (a report's peers and parents go with it). Running it twice is harmless."""
+    now = _now()
+    payload_cutoff, delete_cutoff = now - timedelta(days=payload_days), now - timedelta(days=delete_days)
+    with _conn() as conn:
+        deleted = conn.execute("DELETE FROM metrics_reports WHERE received_at < %s", (delete_cutoff,)).rowcount
+        cleared = conn.execute("UPDATE metrics_reports SET payload = NULL WHERE received_at < %s "
+                               "AND payload IS NOT NULL", (payload_cutoff,)).rowcount
+        uploads = conn.execute("DELETE FROM uploads WHERE received_at < %s", (delete_cutoff,)).rowcount
+    return {"reports_deleted": deleted, "payloads_cleared": cleared, "uploads_deleted": uploads}

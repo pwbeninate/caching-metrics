@@ -31,7 +31,7 @@ def test_metrics_columns_match_the_model(db, database_url):
     have = _columns(database_url, "metrics_reports")
     assert have.pop("id") == ("bigint", False)
     assert have.pop("received_at") == ("timestamp with time zone", False)
-    assert have.pop("payload") == ("jsonb", False)
+    assert have.pop("payload") == ("jsonb", True)            # retention clears it on old reports
     assert have.pop("cache_id") == ("bigint", False)          # the registered cache it came from
     want = {
         col: (PG_TYPES[typ], not CacheServerMetricsReport.model_fields[name].is_required())

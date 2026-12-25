@@ -1,0 +1,9 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "schedules": {
+    "retention": {
+      "schedule": "0 8 * * *",
+      "path": "/internal/jobs/retention"
+    }
+  }
+}

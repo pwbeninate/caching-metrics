@@ -165,9 +165,11 @@ def require_same_origin(request: Request) -> None:
 # ---- Middleware --------------------------------------------------------------------
 
 # (method, path) pairs anyone may call, and path prefixes open to every method. The ingest routes
-# check their own credential (the token in the path, the upload key), or are off (open /metrics).
+# check their own credential (the token in the path, the upload key), or are off (open /metrics);
+# the scheduled jobs check CRON_SECRET.
 PUBLIC_ROUTES = {("GET", "/healthz"), ("HEAD", "/healthz"),
-                 ("PUT", "/metrics"), ("POST", "/metrics"), ("POST", "/upload")}
+                 ("PUT", "/metrics"), ("POST", "/metrics"), ("POST", "/upload"),
+                 ("POST", "/internal/jobs/retention")}
 PUBLIC_PREFIXES = ("/auth/",)
 INGEST_PREFIX, INGEST_METHODS = "/ingest/", ("PUT", "POST")
 PAGE_PREFIXES = ("/dashboard", "/docs", "/redoc")   # browsers get sent to sign in; the rest get 401

@@ -41,6 +41,9 @@ sign-in, unless `AUTH_DISABLED=1` is set.
 | `CACHING_TLS_KEY_PASSWORD` | unset | passphrase if the key is encrypted |
 | `CACHING_OPEN_INGEST` | unset | `1` turns on `PUT`/`POST /metrics` without a token, for development. Ignored on Vercel. |
 | `UPLOAD_API_KEY` | unset | turns on `POST /upload` for callers sending `Authorization: Bearer <key>` |
+| `CRON_SECRET` | unset | turns on the scheduled jobs under `/internal/jobs/` for callers sending `Authorization: Bearer <secret>` (Vercel Schedules do). At least 16 random characters: `openssl rand -hex 32`. See "Retention". |
+| `RETENTION_PAYLOAD_DAYS` / `RETENTION_DAYS` | `30` / `180` | retention: clear a report's original JSON after this many days / delete the report after this many |
+| `LOG_FORMAT` | `json` on Vercel, else plain | `json` writes the app's log lines as JSON, one per line, with the request id |
 
 ## Sign-in (Microsoft Entra ID)
 
@@ -163,6 +166,7 @@ item. Nothing reaches this server's logs.
 | `POST` | `/upload` | MDM response. Returns `201`. `404` unless `UPLOAD_API_KEY` is set; `401` without that key as a bearer token. |
 | `GET` | `/uploads`, `/uploads/{id}` | Stored MDM responses. Empty unless something posts to `/upload`. |
 | `GET` | `/healthz` | |
+| `POST` | `/internal/jobs/retention` | Retention, run daily by Vercel Schedules. `404` unless `CRON_SECRET` is set; `401` without it as a bearer token. |
 | `GET` | `/api/caches` | Dashboard API: every active registered cache with its latest report and a status (`never` if it hasn't reported), plus fleet totals. |
 | `GET` | `/api/caches/{id}` | Dashboard API: latest full report for one cache by registry id (columns, `peers`, `parents`, `payload`, and `cache`: its name and status). `404` if it hasn't reported. |
 | `GET` | `/api/caches/{id}/series?range=1h\|6h\|24h\|7d\|all` | Dashboard API: bucketed time series (at most about 300 points). |
@@ -177,16 +181,28 @@ item. Nothing reaches this server's logs.
 | `POST` | `/auth/logout` | Ends the session. Same-origin requests only. |
 | `GET` | `/auth/me` | The signed-in user's name, or `401`. |
 
-Everything except `/healthz`, `/auth/*` and the ingest routes (`PUT`/`POST /ingest/*`, `/metrics` and
-`POST /upload`, which check their own credential or are off) needs a sign-in (see "Sign-in"). The
-`/api/registry` changes also have to come from the dashboard's own origin.
+Everything except `/healthz`, `/auth/*`, the ingest routes (`PUT`/`POST /ingest/*`, `/metrics` and
+`POST /upload`) and `POST /internal/jobs/*`, which check their own credential or are off, needs a sign-in
+(see "Sign-in"). The `/api/registry` changes also have to come from the dashboard's own origin.
+`/docs`, `/redoc` and `/openapi.json` are off in Vercel production.
 
 Invalid bodies return `422`, and the reason is logged on the server console (failing fields,
 content type, first 2000 characters of the body). The app's own log lines never include an ingest
 token; the web server's access log (and Vercel's request log) does show the path. Bodies over 1 MB return `413`.
 
-Unknown fields are accepted, so new OS fields don't break ingest. The full original JSON is
-always kept in `payload`.
+Unknown fields are accepted, so new OS fields don't break ingest. The full original JSON is kept in
+`payload` until retention clears it.
+
+Every response carries a strict `Content-Security-Policy` (`default-src 'self'`, `frame-ancestors 'none'`;
+not on `/docs` and `/redoc`, which load from a CDN), `X-Content-Type-Options: nosniff`,
+`Referrer-Policy: same-origin` and `X-Frame-Options: DENY`, plus `Strict-Transport-Security` over HTTPS.
+`Referrer-Policy` isn't `no-referrer` because browsers then send `Origin: null` on same-origin `POST`s,
+which the sign-in's cross-site check would refuse.
+
+Each response's `X-Request-ID` is Vercel's request id (`x-vercel-id`) or a random one, and the app's log
+lines for that request carry it. With `LOG_FORMAT=json` (the default on Vercel) those lines are JSON:
+`info` goes to stdout and warnings and errors to stderr, since Vercel's runtime logs take the level from the
+stream.
 
 ## Dashboard
 
@@ -320,7 +336,7 @@ which Standard Protection doesn't cover, so production URLs never carry the secr
 `app/metrics_models.py`. `parents` and `peers` go in `metrics_parents` and `metrics_peers`, one row
 per cache, linked by `report_id` (deleting a report deletes them). Integers are `bigint` (byte counters
 pass 2 GiB), booleans are `boolean`, dates are the ISO 8601 text the cache sent, `received_at` is a
-`timestamptz`, and the original report is in `payload` (`jsonb`). Each report's `cache_id` is the
+`timestamptz`, and the original report is in `payload` (`jsonb`; `null` once retention clears it). Each report's `cache_id` is the
 registered cache it came from.
 
 `caches` is the registry: name, notes, the `server_guid` its first report bound it to, `active` or `revoked`,
@@ -344,6 +360,25 @@ Example queries:
     psql "$DATABASE_URL" -c "select address, (details::jsonb)->'cache-size'
                              from metrics_peers where report_id = 1"
     psql "$DATABASE_URL" -c "select payload->>'buildVersion' from metrics_reports order by id desc limit 1"
+
+### Retention
+
+At 5-minute reports, one cache adds about 290 rows a day. A daily job keeps that in check:
+
+- reports older than `RETENTION_PAYLOAD_DAYS` (30) lose their original JSON (`payload` becomes `null`).
+  Their columns, peers and parents stay, so the charts don't change;
+- reports and MDM uploads older than `RETENTION_DAYS` (180) are deleted, with their peers and parents.
+
+`vercel.json` schedules it as `POST /internal/jobs/retention` at 08:00 UTC (give or take Hobby's 15-minute
+jitter). Vercel sends `Authorization: Bearer $CRON_SECRET`, so set `CRON_SECRET` in the project's
+environment variables; without it the route is off and the run fails with `404`. Running it again does no
+harm. Run it by hand from the project's **Schedules** page (**Run Schedule**), with
+`vercel schedules invoke retention`, or:
+
+    curl -X POST -H "Authorization: Bearer $CRON_SECRET" https://<host>/internal/jobs/retention
+
+New schedules start active in production and inactive on preview branches; enable one there with
+`vercel schedules enable retention --git-branch <branch>`.
 
 ### Moving from the SQLite version
 
@@ -372,6 +407,9 @@ already has reports unless you pass `--append`.
 
 The Python tests empty their database before each test. `TEST_DATABASE_URL` points them elsewhere; they
 refuse a database whose name doesn't contain `test`.
+
+GitHub Actions (`.github/workflows/test.yml`) runs both on every push and pull request, against a
+`postgres:18` service.
 
 The JS render tests run the real view and chart code against a small fake DOM and check the markup (no `NaN`,
 escaped device text, empty states). They don't check layout or styling, so look at the dashboard in a browser.
