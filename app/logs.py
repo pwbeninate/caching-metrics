@@ -3,8 +3,9 @@
 Every request gets an id: Vercel's own (the x-vercel-id header) when there is one, else a random one. It's
 returned as X-Request-ID and added to each log line written while the request is handled.
 
-On Vercel (or with LOG_FORMAT=json) the app's log lines are JSON, one object per line. INFO goes to stdout
-and WARNING and above to stderr, because Vercel's runtime logs take the level from the stream.
+On Vercel (or with LOG_FORMAT=json) the app's log lines are JSON, one object per line, on stderr (Python
+logging's usual stream). Vercel's runtime logs label them all "info", so the JSON "level" field is the one
+to filter on.
 """
 import contextvars
 import json
@@ -56,15 +57,6 @@ class JsonFormatter(logging.Formatter):
         return json.dumps(line, default=str)
 
 
-class _Below(logging.Filter):
-    def __init__(self, level: int):
-        super().__init__()
-        self.level = level
-
-    def filter(self, record: logging.LogRecord) -> bool:
-        return record.levelno < self.level
-
-
 def wants_json(env=os.environ) -> bool:
     """LOG_FORMAT=json, or on Vercel unless LOG_FORMAT says otherwise."""
     fmt = env.get("LOG_FORMAT", "").strip().lower()
@@ -72,20 +64,17 @@ def wants_json(env=os.environ) -> bool:
 
 
 def setup(env=os.environ) -> None:
-    """Send the app's logger to stdout/stderr as JSON lines. Does nothing unless wants_json(), or if it's
-    already done. Called at import and again per request, in case the server reconfigures logging when it
-    starts (uvicorn does)."""
+    """Send the app's logger, from INFO up, to stderr as JSON lines. Does nothing unless wants_json().
+    Called at import and again per request, because the server can reconfigure logging after the app is
+    imported: uvicorn replaces the logger's handlers and sets its level (on Vercel, INFO lines went missing
+    until the level was set here on every call)."""
     if not wants_json(env):
         return
     logger = logging.getLogger(APP_LOGGER)
-    if any(isinstance(h.formatter, JsonFormatter) for h in logger.handlers):
-        return
-    out = logging.StreamHandler(sys.stdout)
-    out.addFilter(_Below(logging.WARNING))
-    err = logging.StreamHandler(sys.stderr)
-    err.setLevel(logging.WARNING)
-    for handler in (out, err):
+    if not any(isinstance(h.formatter, JsonFormatter) for h in logger.handlers):
+        handler = logging.StreamHandler(sys.stderr)
         handler.setFormatter(JsonFormatter())
-    logger.handlers[:] = [out, err]
-    logger.setLevel(logging.INFO)
+        logger.handlers[:] = [handler]
+    if logger.level != logging.INFO:
+        logger.setLevel(logging.INFO)
     logger.propagate = False

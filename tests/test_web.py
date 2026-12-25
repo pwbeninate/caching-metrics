@@ -66,17 +66,16 @@ def test_request_id_comes_from_vercel_or_is_made_up(client):
 
 @pytest.fixture()
 def json_logs(monkeypatch):
-    """The app's logger switched to JSON, as on Vercel, writing to (stdout, stderr) buffers; restored afterwards."""
+    """The app's logger switched to JSON, as on Vercel, writing to a buffer; restored afterwards."""
     logger = logging.getLogger(logs.APP_LOGGER)
     saved = (logger.handlers[:], logger.level, logger.propagate)
     monkeypatch.setenv("LOG_FORMAT", "json")
     logs.setup()
-    out, err = io.StringIO(), io.StringIO()
-    stdout_handler, stderr_handler = json_handlers()
-    assert (stdout_handler.stream, stderr_handler.stream) == (sys.stdout, sys.stderr)
-    stdout_handler.setStream(out)
-    stderr_handler.setStream(err)
-    yield out, err
+    buf = io.StringIO()
+    (handler,) = json_handlers()
+    assert handler.stream is sys.stderr
+    handler.setStream(buf)
+    yield buf
     logger.handlers[:], logger.level, logger.propagate = saved
 
 
@@ -89,21 +88,36 @@ def lines(text):
     return [json.loads(line) for line in text.splitlines() if line.strip()]
 
 
-def test_json_logs_split_by_level_and_carry_the_request_id(client, json_logs):
+def test_json_logs_carry_the_level_and_request_id(client, json_logs):
     vid = "iad1::req-1"
     # an unknown token logs a warning from a sync route, which runs in a worker thread
     assert client.put("/ingest/" + "0" * 64, json={"x": 1}, headers={"x-vercel-id": vid}).status_code == 422
     assert client.put("/ingest/" + "1" * 64, json=METRICS,
                       headers={"x-vercel-id": vid}).status_code == 404
     logging.getLogger(logs.APP_LOGGER).info("outside a request")
-    out, err = (buf.getvalue() for buf in json_logs)
-    warnings = lines(err)
-    assert [w["level"] for w in warnings] == ["warning", "warning"]
-    assert all(w["request_id"] == vid and w["logger"] == logs.APP_LOGGER for w in warnings)
-    assert "ingest refused: unknown or revoked token" in warnings[1]["message"]
-    assert "1" * 64 not in err and "0" * 64 not in err
-    info = lines(out)
-    assert info[-1]["message"] == "outside a request" and "request_id" not in info[-1]
+    text = json_logs.getvalue()
+    got = lines(text)
+    assert [g["level"] for g in got] == ["warning", "warning", "info"]
+    assert all(g["request_id"] == vid and g["logger"] == logs.APP_LOGGER for g in got[:2])
+    assert "ingest refused: unknown or revoked token" in got[1]["message"]
+    assert "1" * 64 not in text and "0" * 64 not in text
+    assert got[2]["message"] == "outside a request" and "request_id" not in got[2]
+
+
+def test_info_lines_survive_the_server_raising_the_level(client, db, json_logs, monkeypatch):
+    """What happened on Vercel: after import, the runtime set the app logger to WARNING, and the retention
+    job's INFO line was dropped. The next request puts it back."""
+    logging.getLogger(logs.APP_LOGGER).setLevel(logging.WARNING)
+    monkeypatch.setenv("CRON_SECRET", "c" * 32)
+    assert client.post("/internal/jobs/retention", headers={"authorization": "Bearer " + "c" * 32}).status_code == 200
+    got = lines(json_logs.getvalue())
+    assert [g["level"] for g in got] == ["info"] and got[0]["message"].startswith("retention: ")
+
+
+def test_handlers_come_back_if_the_server_replaces_them(client, json_logs):
+    logging.getLogger(logs.APP_LOGGER).handlers[:] = []
+    client.get("/healthz")
+    assert len(json_handlers()) == 1
 
 
 def test_json_logs_on_vercel_by_default():
@@ -116,4 +130,4 @@ def test_json_logs_on_vercel_by_default():
 def test_setup_is_idempotent(json_logs):
     logs.setup()
     logs.setup()
-    assert len(json_handlers()) == 2
+    assert len(json_handlers()) == 1

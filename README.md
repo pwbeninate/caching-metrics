@@ -200,9 +200,9 @@ not on `/docs` and `/redoc`, which load from a CDN), `X-Content-Type-Options: no
 which the sign-in's cross-site check would refuse.
 
 Each response's `X-Request-ID` is Vercel's request id (`x-vercel-id`) or a random one, and the app's log
-lines for that request carry it. With `LOG_FORMAT=json` (the default on Vercel) those lines are JSON:
-`info` goes to stdout and warnings and errors to stderr, since Vercel's runtime logs take the level from the
-stream.
+lines for that request carry it. With `LOG_FORMAT=json` (the default on Vercel) those lines are JSON, on
+stderr. Vercel's runtime logs label every line from the app `info`, so filter on the JSON `level` field
+instead (search the logs for `"level": "warning"`).
 
 ## Dashboard
 
