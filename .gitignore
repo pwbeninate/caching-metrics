@@ -11,3 +11,5 @@ certs/
 .claude/
 declarations/asset.certificate.json
 declarations/content-cache.settings.pinned.json
+.vercel
+.env*
