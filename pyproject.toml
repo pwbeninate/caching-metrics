@@ -1,0 +1,35 @@
+[project]
+name = "caching-metrics"
+version = "0.2.0"
+description = "Receives Apple Content Caching metrics reports and shows them on a dashboard."
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn>=0.30",
+    "pydantic>=2",
+    "psycopg[binary]>=3.2",
+    "psycopg-pool>=3.2",
+    "alembic>=1.13",
+    "authlib>=1.3",
+    "itsdangerous>=2.1",
+    "httpx>=0.27",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+    "httpx2>=2.18",
+]
+
+[tool.uv]
+package = false
+
+[tool.vercel.scripts]
+# Vercel runs this after installing dependencies and before deploying, so a failed migration fails the
+# deployment. A preview migrates its own Neon branch; production migrates the main database.
+build = "python -m alembic upgrade head"
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]

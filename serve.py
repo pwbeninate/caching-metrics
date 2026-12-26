@@ -8,6 +8,7 @@ Environment:
   CACHING_TLS_KEY_PASSWORD  passphrase for the key, if it is encrypted
 
 With neither TLS variable set the service speaks plain HTTP. Setting only one is an error.
+Sign-in settings (see app/auth.py) are checked here too, so a misconfigured server stops at startup.
 """
 import os
 import sys
@@ -40,6 +41,13 @@ def main() -> None:
         cfg = load_config(os.environ)
     except ValueError as e:
         sys.exit(f"error: {e}")
+    from app import auth
+
+    try:
+        if auth.load_settings(os.environ).disabled:
+            print("warning: AUTH_DISABLED is set: anyone who can reach this server can read its data.", flush=True)
+    except auth.ConfigError as e:
+        sys.exit(f"error: {e} (or set AUTH_DISABLED=1 for local development)")
     import uvicorn
 
     scheme = "https" if "ssl_certfile" in cfg else "http"

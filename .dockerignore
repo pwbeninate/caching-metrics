@@ -1,5 +1,9 @@
 *
 !app/
+!migrations/
 !serve.py
-!requirements-runtime.txt
+!alembic.ini
+!pyproject.toml
+!uv.lock
+!.python-version
 **/__pycache__

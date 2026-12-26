@@ -16,7 +16,7 @@ Modes (ManagementSecurityConfig):
 
 Usage:
   python pinning.py --data-url https://trusted.example.com/ca.pem [--mode signedByCACert]
-                    [--cert certs/ca.pem] [--target-url https://host:8000/metrics]
+                    [--cert certs/ca.pem] [--target-url https://host:8000/ingest/<token>]
 
 --data-url must be https and reachable by the device, and its certificate must already be
 trusted by the device. Don't host it on this service if this service uses the private CA.
@@ -129,8 +129,8 @@ def main(argv=None) -> int:
     print(f"Pinning {cert} ({args.mode})")
     print(f"  asset:  {asset_path}   (host {cert} at {args.data_url})")
     print(f"  config: {os.path.join(args.out, CONFIG_FILE)}")
-    if "REPLACE_WITH_HOST" in config["Payload"]["ManagementStatusTarget"]:
-        print("  note: ManagementStatusTarget still contains REPLACE_WITH_HOST; use --target-url or edit it.")
+    if "REPLACE_WITH" in config["Payload"]["ManagementStatusTarget"]:
+        print("  note: ManagementStatusTarget still has a REPLACE_WITH_ placeholder; use --target-url or edit it.")
     return 0
 
 
