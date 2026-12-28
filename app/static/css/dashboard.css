@@ -160,6 +160,14 @@ table.data tbody th[scope=row] { font-weight: 400; color: var(--color-text-muted
 .legend li { display: inline-flex; align-items: center; gap: 6px; }
 .legend-key.line { width: 14px; height: 2px; border-radius: 1px; } .legend-key.swatch { width: 10px; height: 10px; border-radius: 2px; }
 
+/* ranked bars: name | bar on one shared baseline | figure; one hue, rounded data end */
+.ranked { list-style: none; display: grid; gap: var(--space-2); max-width: 720px; margin-top: var(--space-2); }
+.ranked li { display: grid; grid-template-columns: minmax(7em, 10em) 1fr minmax(8.5em, max-content); grid-template-areas: "name bar value"; align-items: center; gap: var(--space-3); font-size: 14px; }
+.ranked-name { grid-area: name; overflow-wrap: anywhere; }
+.ranked-track { grid-area: bar; display: block; min-width: 0; }
+.ranked-bar { display: block; height: 12px; min-width: 2px; border-radius: 0 4px 4px 0; background: var(--series-1); }
+.ranked-value { grid-area: value; text-align: right; color: var(--color-text-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+
 .chart { display: block; width: 100%; height: auto; overflow: visible; }
 .chart .grid { stroke: var(--chart-grid); stroke-width: 1; }
 .chart .axis-label { fill: var(--color-text-muted); font-size: 12px; font-family: var(--font-text); }
@@ -186,10 +194,11 @@ pre { font-family: var(--font-mono); font-size: 12px; white-space: pre-wrap; wor
 @media (max-width: 720px) {
   .overview-top { grid-template-columns: 1fr; }
   .charts { grid-template-columns: 1fr; }
+  .ranked li { grid-template-columns: 1fr auto; grid-template-areas: "name value" "bar bar"; row-gap: var(--space-1); }
   h1 { font-size: 25px; } .hero-value { font-size: 42px; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
-@media (forced-colors: active) { .seg { forced-color-adjust: none; border: 1px solid CanvasText; } .meter-fill { background: Highlight; } .chip.selected { forced-color-adjust: none; } }
+@media (forced-colors: active) { .seg { forced-color-adjust: none; border: 1px solid CanvasText; } .meter-fill, .ranked-bar { background: Highlight; } .ranked-bar { forced-color-adjust: none; } .chip.selected { forced-color-adjust: none; } }
 
 /* ---- registry ---- */
 .nav-link { font-size: 15px; font-weight: 500; }

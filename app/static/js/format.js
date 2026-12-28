@@ -165,3 +165,10 @@ export function formatShare(share) {
 
 /** Does a block with this share have room to print its label inside? */
 export const fitsLabel = (share) => share >= LABEL_MIN_SHARE;
+
+/** Sum of the non-null values; null when there are none (no data, as opposed to a real zero). */
+export function sumValues(values) {
+  let sum = null;
+  for (const v of values || []) if (v != null && Number.isFinite(v)) sum = (sum ?? 0) + v;
+  return sum;
+}

@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  formatBytes, formatCount, formatAge, formatPercent, niceTicks, rebin, nearestIndex, meterSeverity, formatTick,
+  formatBytes, formatCount, formatAge, formatPercent, niceTicks, rebin, nearestIndex, meterSeverity, formatTick, sumValues,
 } from "../../app/static/js/format.js";
 
 test("formatBytes uses 3 significant digits and SI units", () => {
@@ -134,4 +134,13 @@ test("fitsLabel uses the share threshold", () => {
   assert.equal(fitsLabel(LABEL_MIN_SHARE), true);
   assert.equal(fitsLabel(0.21), false);
   assert.equal(fitsLabel(0.9), true);
+});
+
+test("sumValues adds what's there and keeps no data apart from zero", () => {
+  assert.equal(sumValues([1, null, 2, 3]), 6);
+  assert.equal(sumValues([0, null]), 0);
+  assert.equal(sumValues([null, null]), null);
+  assert.equal(sumValues([]), null);
+  assert.equal(sumValues(undefined), null);
+  assert.equal(sumValues([NaN, 4]), 4);
 });
