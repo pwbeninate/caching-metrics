@@ -84,6 +84,40 @@ def test_cache_detail(env):
     assert client.get("/api/caches/999").status_code == 404
 
 
+LAB_DETAILS = ("Movies : 2186530223, iOS Software : 853552611, iCloud : 1229286956, Other : 4134976492, "
+               "Mac Software : 36652976")   # a real cache's cacheDetails
+
+
+def test_parse_cache_details_ranks_largest_first_with_other_last():
+    from app.db import parse_cache_details
+    parsed = parse_cache_details(LAB_DETAILS)
+    assert [p["type"] for p in parsed] == ["Movies", "iCloud", "iOS Software", "Mac Software", "Other"]
+    assert parsed[0] == {"type": "Movies", "bytes": 2186530223}
+    assert sum(p["bytes"] for p in parsed) == 8440999258   # the same as that report's cacheUsed
+
+
+def test_parse_cache_details_without_a_breakdown_is_none():
+    from app.db import parse_cache_details
+    for text in (None, "", "unavailable", " : 5", "Movies : lots"):
+        assert parse_cache_details(text) is None, text
+
+
+def test_parse_cache_details_skips_junk_and_zeros_and_sums_repeats():
+    from app.db import parse_cache_details
+    assert parse_cache_details("Books : 0, Music : 3, junk, Music:4 , iCloud : 1") == [
+        {"type": "Music", "bytes": 7}, {"type": "iCloud", "bytes": 1}]
+
+
+def test_cache_detail_includes_content_types(env):
+    client, db = env
+    add(db, G1, 2, cacheDetails=LAB_DETAILS)
+    add(db, G2, 2)                                   # the sample report says "unavailable"
+    body = client.get(f"/api/caches/{cid(db, G1)}").json()
+    assert body["cache_details"] == LAB_DETAILS
+    assert [c["type"] for c in body["content_types"]][0] == "Movies"
+    assert client.get(f"/api/caches/{cid(db, G2)}").json()["content_types"] is None
+
+
 def test_series_range_and_bucketing(env):
     client, db = env
     for m in (1, 4, 7):          # separate buckets at both 60 s and 120 s

@@ -5,6 +5,7 @@ import { installFakeDom } from "./fake-dom.mjs";
 
 installFakeDom();
 const { overviewView, detailView, registryView } = await import("../../app/static/js/views.js");
+const { formatBytes } = await import("../../app/static/js/format.js");
 
 const t = Array.from({ length: 60 }, (_, i) => 1794600000 + i * 300);
 const wave = (base, amp) => t.map((_, i) => base + Math.round(Math.sin(i / 6) * amp));
@@ -32,6 +33,10 @@ const cache = {
   payload: { publicAddress: "203.0.113.5", privateAddresses: "192.168.1.88", port: 49159, allowSharedCaching: true, recentErrors: "" },
   peers: [{ address: "192.168.1.240", port: 49461, healthy: 1, friendly: 1, version: "251", details: '{"cache-size":350000000000}' }],
   parents: [],
+  content_types: [
+    { type: "Movies", bytes: 2186530223 }, { type: "iCloud", bytes: 1229286956 }, { type: "iOS Software", bytes: 853552611 },
+    { type: "Mac Software", bytes: 36652976 }, { type: "Other", bytes: 4134976492 },
+  ],
 };
 const ui = () => ({ tables: {}, rawOpen: false });
 const html = (el) => el.toString();
@@ -102,6 +107,11 @@ test("idle cache shows empty states for traffic charts, not zero-height charts",
   assert.match(out, /No requests recorded in this range/);
   // only the three charts that have data keep a Table toggle
   assert.equal((out.match(/>Table<\/button>/g) || []).length, 3);
+});
+
+test("with traffic, the served breakdown and every chart keep a Table toggle", () => {
+  const out = html(detailView(cache, seriesFixture({ traffic: true }), "24h", ui(), () => {}));
+  assert.equal((out.match(/>Table<\/button>/g) || []).length, 6);
 });
 
 test("device-supplied text is escaped, not interpreted as markup", () => {
@@ -272,4 +282,81 @@ test("registry shows an error and keeps the draft", () => {
   assert.match(out, /at most 100 characters/);
   assert.match(out, /value="half typed"/);
   assert.match(out, /None yet/);
+});
+
+// ---- detail: what's in the cache --------------------------------------------------
+const ranked = (out) => [...out.matchAll(/<li><span class="ranked-name">(.*?)<\/span>.*?style="width:([^"]*)".*?<span class="ranked-value">(.*?)<\/span><\/li>/g)]
+  .map((m) => ({ name: m[1], width: m[2], value: m[3] }));
+
+test("content types are listed in the server's order with size and share", () => {
+  const out = html(detailView(cache, seriesFixture({ traffic: true }), "24h", ui(), () => {}));
+  assertClean(out);
+  assert.match(out, /What's in the cache/);
+  const rows = ranked(out);
+  assert.deepEqual(rows.map((r) => r.name), ["Movies", "iCloud", "iOS Software", "Mac Software", "Other"]);
+  assert.equal(rows[0].value, "2.19 GB · 26%");
+  assert.equal(rows[4].value, "4.13 GB · 49%");
+  assert.equal(rows[4].width, "100%");                 // bars are scaled to the largest part
+  assert.match(rows[0].width, /^52\.\d+%$/);
+  assert.match(out, /<ul class="ranked" aria-label="Cache contents by content type">/);
+  assert.match(out, /class="ranked-track" aria-hidden="true"/);
+});
+
+test("no content breakdown shows an empty state, not an empty list", () => {
+  for (const content_types of [null, undefined, []]) {
+    const out = html(detailView({ ...cache, content_types }, seriesFixture({ traffic: true }), "24h", ui(), () => {}));
+    assertClean(out);
+    assert.match(out, /No breakdown in the latest report/);
+    assert.ok(!out.includes('class="ranked"'));
+  }
+});
+
+test("content type names are text, not markup", () => {
+  const out = html(detailView({ ...cache, content_types: [{ type: "<b>x</b>", bytes: 5 }] }, seriesFixture({ traffic: true }), "24h", ui(), () => {}));
+  assert.ok(!out.includes("<b>x"));
+  assert.match(out, /&lt;b&gt;x&lt;\/b&gt;/);
+});
+
+// ---- detail: where served data came from -----------------------------------------
+const servedCard = (out) => out.match(/<section class="card" aria-labelledby="c-served-split-title">.*?<\/section>/)[0];
+const sum = (a) => a.reduce((x, v) => x + (v ?? 0), 0);
+
+test("served breakdown totals the range by source and its shares match", () => {
+  const s = seriesFixture({ traffic: true });
+  const out = html(detailView(cache, s, "24h", ui(), () => {}));
+  assertClean(out);
+  const card = servedCard(out);
+  const parts = segs(card);
+  assert.deepEqual(parts.map((p) => p.name.split(":")[0]), ["From this cache", "From Apple", "From peer"]);   // no parent traffic
+  const fromCache = sum(s.series.bytes_from_cache_to_client);
+  const total = fromCache + sum(s.series.bytes_from_origin_to_client) + sum(s.series.bytes_from_peer_to_client);
+  assert.match(card, new RegExp(`flex-grow:${fromCache}[;"]`));
+  assert.match(card, new RegExp(`${formatBytes(total)} served to clients in the last 24 hours`));
+  assert.match(parts[0].name, new RegExp(`${Math.round((fromCache / total) * 100)}%`));
+  assert.ok(!card.includes("From parent"));
+  // the table view lists the same parts
+  assert.match(card, /<th scope="row">From this cache<\/th><td class="num">/);
+});
+
+test("served breakdown follows the selected range", () => {
+  const s = seriesFixture({ traffic: true });
+  assert.match(html(detailView(cache, s, "7d", ui(), () => {})), /served to clients in the last 7 days/);
+  assert.match(html(detailView(cache, s, "1h", ui(), () => {})), /served to clients in the last hour/);
+  assert.match(html(detailView(cache, s, "all", ui(), () => {})), /served to clients in all stored reports/);
+});
+
+test("idle cache: served breakdown says so and draws no bar", () => {
+  const out = html(detailView(cache, seriesFixture({ traffic: false }), "24h", ui(), () => {}));
+  const card = servedCard(out);
+  assert.match(card, /No traffic recorded in this range/);
+  assert.ok(!card.includes('class="segbar"'));
+  assert.ok(!card.includes(">Table</button>"));
+  assertClean(out);
+});
+
+test("served breakdown remembers the table view", () => {
+  const out = html(detailView(cache, seriesFixture({ traffic: true }), "24h", { tables: { "c-served-split": true }, rawOpen: false }, () => {}));
+  const card = servedCard(out);
+  assert.match(card, /aria-pressed="true"[^>]*>Chart<\/button>/);
+  assert.match(card, /<div class="chart-host" hidden="">/);
 });

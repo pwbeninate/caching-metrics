@@ -25,6 +25,14 @@ GB = 1024 ** 3
 STEP = 300  # seconds between reports
 
 
+def cache_details(used: int, mix: dict) -> str:
+    """cacheDetails as real caches send it ("Movies : 2186530223, iCloud : ..."). Shares come from
+    mix, and Other takes the rest, so the types add up to cacheUsed as they do on a real cache."""
+    parts = {k: int(used * share) for k, share in mix.items()}
+    parts["Other"] = used - sum(parts.values())
+    return ", ".join(f"{k} : {v}" for k, v in parts.items())
+
+
 def make_report(c: dict, t: datetime, i: int, n: int, rng: random.Random) -> dict:
     hour = t.astimezone().hour + t.minute / 60
     busy = max(0.0, math.sin((hour - 6) / 24 * 2 * math.pi)) * c["load"]  # peaks mid-afternoon
@@ -49,6 +57,7 @@ def make_report(c: dict, t: datetime, i: int, n: int, rng: random.Random) -> dic
         "actualCacheUsed": used,
         "cacheFree": free,
         "cacheLimit": limit,
+        "cacheDetails": cache_details(used, c["mix"]) if c["mix"] else "unavailable",
         "connectedClients": clients,
         "peakClients": clients + rng.randint(0, 3),
         "cpuLoad": round(0.3 + busy * 0.6 + rng.uniform(0, 0.4), 2),
@@ -89,13 +98,15 @@ def make_report(c: dict, t: datetime, i: int, n: int, rng: random.Random) -> dic
 CACHES = [
     dict(hostname="studio-lab.example.com", hardware="Mac14,13", guid="11111111-AAAA-4AAA-8AAA-000000000001",
          active=True, load=1.0, traffic=True, hit_rate=0.85, limit=0, used0=40 * GB, used1=96 * GB,
-         disk_free=400 * GB, public="203.0.113.5", private="192.168.1.88", peers=["192.168.1.240"], age=0),
+         disk_free=400 * GB, public="203.0.113.5", private="192.168.1.88", peers=["192.168.1.240"], age=0,
+         mix={"iOS Software": 0.38, "Mac Software": 0.27, "iCloud": 0.16, "Movies": 0.09, "Music": 0.03}),
     dict(hostname="mini-branch.example.com", hardware="Mac14,3", guid="22222222-BBBB-4BBB-8BBB-000000000002",
          active=True, load=0.6, traffic=True, hit_rate=0.6, limit=200 * GB, used0=170 * GB, used1=196 * GB,
-         disk_free=0, public="198.51.100.9", private="10.20.0.4", peers=[], age=0),
+         disk_free=0, public="198.51.100.9", private="10.20.0.4", peers=[], age=0,
+         mix={"Mac Software": 0.55, "iOS Software": 0.30, "Books": 0.01}),
     dict(hostname="old-macbook.example.com", hardware="MacBookPro16,1", guid="33333333-CCCC-4CCC-8CCC-000000000003",
          active=False, load=0.2, traffic=False, hit_rate=0.5, limit=0, used0=10 * GB, used1=12 * GB,
-         disk_free=90 * GB, public="198.51.100.77", private="10.20.0.9", peers=[], age=6 * 3600),
+         disk_free=90 * GB, public="198.51.100.77", private="10.20.0.9", peers=[], age=6 * 3600, mix=None),
 ]
 
 

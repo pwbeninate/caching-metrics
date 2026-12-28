@@ -214,9 +214,11 @@ step, no npm, no external requests. It has light and dark modes and uses only ge
   registered but not yet heard from is listed as `Never reported`; revoked caches aren't listed. The "Served to clients" card
   has a split bar showing how much of the last 24 hours came from the caches, from Apple (origin), and from peer and
   parent caches (shown only when there was any).
-- **Cache detail** (`#/cache/<id>?range=24h`): a time-range filter (1 h to all), charts for cache used, clients,
-  bytes served by source, requests by requester and CPU load, plus peers, parents, configuration, recent errors
-  and the raw latest report. Every chart has a Table view with the numbers behind it. It refreshes every 30 s.
+- **Cache detail** (`#/cache/<id>?range=24h`): what's in the cache by content type (iCloud, iOS Software, Movies…,
+  from the latest report's `cacheDetails`), a time-range filter (1 h to all), a split bar of where the range's served
+  bytes came from (this cache, Apple, parent, peer), charts for cache used, clients, bytes served by source, requests
+  by requester and CPU load, plus peers, parents, configuration, recent errors and the raw latest report. Every chart
+  has a Table view with the numbers behind it. It refreshes every 30 s.
 - **Manage caches** (`#/registry`): register caches, copy a new cache's URL and declaration, issue and revoke
   tokens, rename and revoke caches. See "Registering a cache". This page doesn't auto-refresh.
 - **Status:** `Not reporting` when the last report is older than the maximum reporting interval (86400 s, 24 hours);

@@ -526,8 +526,28 @@ def fleet_summary(spark_points: int = 30) -> Dict[str, Any]:
     }
 
 
+_DETAIL_RE = re.compile(r"^\s*(\S.*?)\s*:\s*(\d+)\s*$")
+
+
+def parse_cache_details(text: Optional[str]) -> Optional[List[Dict[str, Any]]]:
+    """The cache's contents by type, from cacheDetails ("Movies : 2186530223, iCloud : 1229286956, ...").
+
+    Largest first, with "Other" last; zero-byte types dropped, a repeated type summed. None when
+    there's nothing to show: no field, an empty one, or "unavailable"."""
+    totals: Dict[str, int] = {}
+    for piece in (text or "").split(","):
+        m = _DETAIL_RE.match(piece)
+        if m and int(m.group(2)) > 0:
+            totals[m.group(1)] = totals.get(m.group(1), 0) + int(m.group(2))
+    if not totals:
+        return None
+    ranked = sorted(totals.items(), key=lambda kv: (kv[0] == "Other", -kv[1]))
+    return [{"type": k, "bytes": v} for k, v in ranked]
+
+
 def latest_report_for(cache_id: int) -> Optional[Dict[str, Any]]:
-    """The cache's latest full report, plus its registry name and status. None if it hasn't reported."""
+    """The cache's latest full report, plus its registry name and status, and its contents by type
+    (content_types, see parse_cache_details). None if it hasn't reported."""
     with _conn() as conn:
         row = conn.execute(
             "SELECT m.id, c.name, c.status FROM caches c JOIN metrics_reports m ON m.cache_id = c.id "
@@ -539,6 +559,7 @@ def latest_report_for(cache_id: int) -> Optional[Dict[str, Any]]:
     report["age_seconds"] = round(_age_seconds(report["received_at"], _now()))
     report["status"] = _status(report, report["age_seconds"])
     report["cache"] = {"id": cache_id, "name": row["name"], "status": row["status"]}
+    report["content_types"] = parse_cache_details(report.get("cache_details"))
     return report
 
 

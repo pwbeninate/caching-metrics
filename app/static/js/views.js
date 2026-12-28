@@ -1,7 +1,8 @@
 import { h, svg } from "./dom.js";
-import { dataTable, legend, lineChart, meter, segmentedBar, sparkline, stackedBars } from "./charts.js";
+import { dataTable, legend, lineChart, meter, rankedBars, segmentedBar, sparkline, stackedBars } from "./charts.js";
 import {
-  bytesAxis, formatAge, formatBytes, formatCount, formatDateTime, formatNumber, formatPercent, meterSeverity, splitShares,
+  bytesAxis, formatAge, formatBytes, formatCount, formatDateTime, formatNumber, formatPercent, formatShare, meterSeverity,
+  splitShares, sumValues,
 } from "./format.js";
 
 export const RANGES = [["1h", "1 hour"], ["6h", "6 hours"], ["24h", "24 hours"], ["7d", "7 days"], ["all", "All"]];
@@ -152,6 +153,54 @@ function chartCard(id, title, subtitle, ui, build) {
   return card;
 }
 
+// Bytes served to clients, by source: the per-interval chart and the range total share these.
+const SERVED_SOURCES = [
+  { key: "bytes_from_cache_to_client", label: "From this cache", color: "var(--series-1)" },
+  { key: "bytes_from_origin_to_client", label: "From Apple", color: "var(--series-2)" },
+  { key: "bytes_from_parent_to_client", label: "From parent", color: "var(--series-3)" },
+  { key: "bytes_from_peer_to_client", label: "From peer", color: "var(--series-4)" },
+];
+const NO_TRAFFIC = "The cache only reports traffic counters when they change, so an idle cache has none.";
+
+/** What the latest report says the cache holds, by content type. Not affected by the time range. */
+function contentTypesCard(cache) {
+  const parts = splitShares((cache.content_types || []).map((c) => ({ key: c.type, label: c.type, value: c.bytes })));
+  return h("section", { class: "card", "aria-labelledby": "c-contents-title" },
+    h("header", { class: "card-head" },
+      h("div", {}, h("h3", { id: "c-contents-title", text: "What's in the cache" }),
+        h("p", { class: "sub", text: "By content type, as of the latest report" }))),
+    parts.length
+      ? rankedBars(parts, { label: "Cache contents by content type", format: formatBytes })
+      : stateBlock("empty", "No breakdown in the latest report", "The cache didn't say what kinds of content it holds."));
+}
+
+/** The range's total served to clients, split by where it came from. */
+function servedBreakdownCard(s, range, ui) {
+  const parts = splitShares(SERVED_SOURCES.map((d) => ({ ...d, value: sumValues(s.series[d.key]) })));
+  const total = parts.reduce((a, p) => a + p.value, 0);
+  const label = RANGES.find(([k]) => k === range)?.[1];
+  const when = range === "all" || !label ? "in all stored reports" : `in the last ${label.replace(/^1 /, "")}`;
+  const subtitle = parts.length ? `${formatBytes(total)} served to clients ${when}` : `Served to clients ${when}`;
+  return chartCard("c-served-split", "Where served data came from", subtitle, ui, ({ card, host, table }) => {
+    if (!parts.length) {
+      card.querySelector("button")?.remove();
+      card.append(stateBlock("empty", "No traffic recorded in this range", NO_TRAFFIC));
+      return;
+    }
+    host.append(h("div", { class: "split" },
+      segmentedBar(parts, { label: `Served to clients ${when}, by source`, format: formatBytes }),
+      legend(parts, "swatch")));
+    table.append(h("div", { class: "table-wrap" },
+      h("table", { class: "data" },
+        h("thead", {}, h("tr", {}, ["Source", "Bytes", "Share"].map((c, i) => h("th", { scope: "col", class: i ? "num" : "", text: c })))),
+        h("tbody", {}, parts.map((p) => h("tr", {},
+          h("th", { scope: "row", text: p.label }),
+          h("td", { class: "num", text: formatBytes(p.value) }),
+          h("td", { class: "num", text: formatShare(p.share) })))))));
+    card.append(host, table);
+  });
+}
+
 function seriesChart(id, title, subtitle, ui, cfg) {
   // cfg: { t, defs:[{key,label,color}], values(key), yFormat, kind:'line'|'bars', area, fields:[keys that must be available] }
   const series = cfg.defs.map((d) => ({ ...d, values: cfg.values(d.key) }));
@@ -175,7 +224,6 @@ function seriesChart(id, title, subtitle, ui, cfg) {
 export function detailView(cache, series, range, ui, onRange) {
   const p = cache.payload || {};
   const ratio = usedRatio(cache);
-  const noTraffic = "The cache only reports traffic counters when they change, so an idle cache has none.";
   const s = series;
 
   const header = h("header", { class: "detail-head" },
@@ -215,18 +263,15 @@ export function detailView(cache, series, range, ui, onRange) {
     }),
     seriesChart("c-served", "Served to clients", "Bytes delivered in each interval, by where they came from", ui, {
       t: s.t, kind: "bars", yFormat: bytes, axisFormat: bytesAxis, values: (k) => s.series[k],
-      defs: [{ key: "bytes_from_cache_to_client", label: "From this cache", color: C(1) },
-        { key: "bytes_from_origin_to_client", label: "From Apple", color: C(2) },
-        { key: "bytes_from_parent_to_client", label: "From parent", color: C(3) },
-        { key: "bytes_from_peer_to_client", label: "From peer", color: C(4) }],
-      emptyTitle: "No traffic recorded in this range", emptyBody: noTraffic,
+      defs: SERVED_SOURCES,
+      emptyTitle: "No traffic recorded in this range", emptyBody: NO_TRAFFIC,
     }),
     seriesChart("c-requests", "Requests received", "Count in each interval, by requester", ui, {
       t: s.t, kind: "bars", yFormat: formatCount, values: (k) => s.series[k],
       defs: [{ key: "requests_from_client", label: "Clients", color: C(1) },
         { key: "requests_from_peer", label: "Peers", color: C(2) },
         { key: "requests_from_child", label: "Child caches", color: C(3) }],
-      emptyTitle: "No requests recorded in this range", emptyBody: noTraffic,
+      emptyTitle: "No requests recorded in this range", emptyBody: NO_TRAFFIC,
     }),
     seriesChart("c-cpu", "CPU load", "Load average, average per interval", ui, {
       t: s.t, defs: [{ key: "cpu_load", label: "Load average", color: C(1) }], values: (k) => s.series[k],
@@ -234,7 +279,9 @@ export function detailView(cache, series, range, ui, onRange) {
     }));
 
   return h("section", {}, header, usage,
+    contentTypesCard(cache),
     h("div", { class: "filter-row" }, filters),
+    servedBreakdownCard(s, range, ui),
     charts,
     cacheTable("Peers", cache.peers, true),
     cacheTable("Parents", cache.parents, false),

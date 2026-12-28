@@ -348,3 +348,18 @@ export function segmentedBar(parts, { label, format }) {
       return el;
     }));
 }
+
+/**
+ * Ranked horizontal bars, one hue: a row per part (as returned by splitShares) with its name, a bar
+ * scaled to the largest part, and its amount and share as text. Every figure is printed, so the
+ * bars are decoration for the eye and hidden from assistive tech.
+ */
+export function rankedBars(parts, { label, format }) {
+  const max = Math.max(0, ...parts.map((p) => p.value));
+  return h("ul", { class: "ranked", "aria-label": label },
+    parts.map((p) => h("li", {},
+      h("span", { class: "ranked-name", text: p.label }),
+      h("span", { class: "ranked-track", "aria-hidden": "true" },
+        h("span", { class: "ranked-bar", style: { width: `${max > 0 ? (p.value / max) * 100 : 0}%` } })),
+      h("span", { class: "ranked-value", text: `${format(p.value)} · ${formatShare(p.share)}` }))));
+}
